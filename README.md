@@ -37,6 +37,9 @@ This calls NaiveProxy's `get-clang.sh` directly and then builds
 build hosts follow the upstream scripts. The release workflow drives the
 target matrix from `crates/cheese-cronet-sys/targets.json`.
 
+Set `CHEESE_CRONET_SCCACHE=1` with `sccache` on `PATH` to reuse C and C++
+compilation results between source builds.
+
 Run **Build static Cronet** manually to check and collect CI artifacts. A Git
 tag matching `crates/cheese-cronet-sys/release-tag.txt` publishes the matched
 static libraries and corresponding source to GitHub Releases.

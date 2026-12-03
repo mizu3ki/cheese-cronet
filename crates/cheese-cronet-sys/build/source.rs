@@ -262,7 +262,11 @@ fn compile(src: &Path, out: &Path, target: &Target, link_upstream_sample: bool) 
     } else {
         "gn/out/gn"
     });
-    let args = gn_args(target);
+    println!("cargo:rerun-if-env-changed=CHEESE_CRONET_SCCACHE");
+    let mut args = gn_args(target);
+    if matches!(env::var("CHEESE_CRONET_SCCACHE").as_deref(), Ok("1")) {
+        args.push_str(r#" cc_wrapper="sccache""#);
+    }
     run(Command::new(gn)
         .current_dir(src)
         .env("DEPOT_TOOLS_WIN_TOOLCHAIN", "0")

@@ -88,15 +88,12 @@ jobs:
         if: steps.cronet-cache.outputs.cache-hit != 'true' && runner.os == 'macOS'
         run: command -v ninja || brew install ninja
 
-      - name: Install Windows build tools
+      - name: Install Windows Ninja
         if: steps.cronet-cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
           if (!(Get-Command ninja -ErrorAction SilentlyContinue)) {
             choco install ninja -y
-          }
-          if (!(Get-Command sccache -ErrorAction SilentlyContinue)) {
-            choco install sccache -y
           }
 
       - name: Restore pinned Clang and GN
@@ -109,12 +106,29 @@ jobs:
             third_party/naiveproxy/src/gn/out
           key: cronet-tools-v1-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.native.outputs.revision }}
 
+      - name: Set up sccache
+        if: steps.cronet-cache.outputs.cache-hit != 'true'
+        id: sccache
+        continue-on-error: true
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.18.0
+          disable_annotations: true
+
       - name: Build and link the Cronet static library
         if: steps.cronet-cache.outputs.cache-hit != 'true'
         env:
           CHEESE_CRONET_BUILD_TARGET: ${{ matrix.target }}
           CHEESE_CRONET_EXPORT_DIR: ${{ github.workspace }}/bundle
+          CHEESE_CRONET_SCCACHE: ${{ steps.sccache.outcome == 'success' && '1' || '0' }}
+          SCCACHE_GHA_ENABLED: ${{ steps.sccache.outcome == 'success' && 'on' || 'off' }}
+          SCCACHE_BASEDIRS: ${{ github.workspace }}
         run: cargo +stable check --locked -p cheese-cronet-sys
+
+      - name: Show sccache statistics
+        if: ${{ !cancelled() && steps.sccache.outcome == 'success' }}
+        continue-on-error: true
+        run: sccache --show-stats
 
       - name: Save the Cronet static library
         if: steps.cronet-cache.outputs.cache-hit != 'true'
