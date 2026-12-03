@@ -23,6 +23,8 @@ MSVC must set `-C target-feature=+crt-static` in their Cargo configuration.
 
 Without `download-binaries`, install the tools expected by the pinned
 NaiveProxy checkout, including Bash, Python 3, Ninja and the platform SDK.
+On Windows, the build uses Bash from Git for Windows. If Bash is installed
+in a different location, set `CHEESE_CRONET_BASH` to its absolute executable path.
 Then run:
 
 ```sh

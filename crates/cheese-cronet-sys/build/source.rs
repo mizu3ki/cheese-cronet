@@ -44,7 +44,8 @@ pub(super) fn bundle(
             src.join("get-clang.sh").display()
         ).into());
     }
-    let src = src.canonicalize()?;
+    // Keep a regular Windows path for Git Bash and the native GN tools.
+    let src = std::path::absolute(src)?;
     println!(
         "cargo:rerun-if-changed={}",
         checkout.join("CHROMIUM_VERSION").display()
@@ -86,9 +87,11 @@ pub(super) fn bundle(
 }
 
 fn prepare(src: &Path, target: &Target) -> Result<()> {
+    println!("cargo:rerun-if-env-changed=CHEESE_CRONET_BASH");
+    let bash = bash()?;
     let host = env::var("HOST")?;
     if host == "x86_64-unknown-linux-gnu" && !(target.os == "linux" && target.cpu == "x64") {
-        get_clang(src, "linux", "x64", None)?;
+        get_clang(&bash, src, "linux", "x64", None)?;
         #[cfg(unix)]
         {
             let link = src.join("build/linux/debian_bullseye_amd64-sysroot");
@@ -106,11 +109,41 @@ fn prepare(src: &Path, target: &Target) -> Result<()> {
             .collect::<Vec<_>>()
             .join(" ")
     });
-    get_clang(src, &target.os, &target.cpu, openwrt.as_deref())
+    get_clang(&bash, src, &target.os, &target.cpu, openwrt.as_deref())
 }
 
-fn get_clang(src: &Path, os: &str, cpu: &str, openwrt: Option<&str>) -> Result<()> {
-    let mut command = Command::new("bash");
+fn bash() -> Result<PathBuf> {
+    if let Some(path) = env::var_os("CHEESE_CRONET_BASH") {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() || !path.is_file() {
+            return Err("CHEESE_CRONET_BASH must be the absolute path to a Bash executable".into());
+        }
+        return Ok(path);
+    }
+    if !cfg!(windows) {
+        return Ok(PathBuf::from("bash"));
+    }
+
+    // Windows searches System32 ahead of the inherited PATH for a bare command
+    // name. Locate the Bash wrapper belonging to the active Git installation.
+    let output = Command::new("git").arg("--exec-path").output()?;
+    if output.status.success() {
+        let exec_path = String::from_utf8(output.stdout)?;
+        let exec_path = Path::new(exec_path.trim());
+        if exec_path.is_absolute() {
+            for dir in exec_path.ancestors() {
+                let wrapper = dir.join("bin/bash.exe");
+                if wrapper.is_file() && dir.join("usr/bin/bash.exe").is_file() {
+                    return Ok(wrapper);
+                }
+            }
+        }
+    }
+    Err("Git for Windows Bash was not found. Install Git for Windows or set CHEESE_CRONET_BASH to its bin\\bash.exe.".into())
+}
+
+fn get_clang(bash: &Path, src: &Path, os: &str, cpu: &str, openwrt: Option<&str>) -> Result<()> {
+    let mut command = Command::new(bash);
     command
         .current_dir(src)
         .arg("./get-clang.sh")
