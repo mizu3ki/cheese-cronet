@@ -81,10 +81,29 @@ pub(super) fn bundle(
     prepare(&src, &work, target)?;
     let export = env::var_os("CHEESE_CRONET_EXPORT_DIR");
     let apple_mobile = target.apple_platform.is_some();
-    if apple_mobile {
-        with_apple_patch(checkout, || compile(&src, &work, target, false))?;
+    println!("cargo:rerun-if-env-changed=CHEESE_CRONET_SCCACHE");
+    let sccache = matches!(env::var("CHEESE_CRONET_SCCACHE").as_deref(), Ok("1"));
+    let patch = if apple_mobile {
+        Some("build/apple-message-pump.patch")
+    } else if sccache && target.os == "win" && target.cpu == "arm64" {
+        // sccache's clang-cl parser needs a separate -o argument for assembly.
+        Some("build/windows-arm64-asm-output.patch")
     } else {
-        compile(&src, &work, target, export.is_some())?;
+        None
+    };
+    let build = || {
+        compile(
+            &src,
+            &work,
+            target,
+            export.is_some() && !apple_mobile,
+            sccache,
+        )
+    };
+    if let Some(patch) = patch {
+        with_source_patch(checkout, patch, build)?;
+    } else {
+        build()?;
     }
     let native_dir = work.join("obj/components/cronet");
     let dir = cargo_work.join("obj/components/cronet");
@@ -226,8 +245,11 @@ fn configure_openwrt_download(_command: &mut Command, _out: &Path) -> Result<()>
     Ok(())
 }
 
-fn with_apple_patch(checkout: &Path, build: impl FnOnce() -> Result<()>) -> Result<()> {
-    let patch = "build/apple-message-pump.patch";
+fn with_source_patch(
+    checkout: &Path,
+    patch: &str,
+    build: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     println!("cargo:rerun-if-changed={patch}");
     let patch = Path::new(env!("CARGO_MANIFEST_DIR")).join(patch);
     let git_apply = |options: &[&str]| {
@@ -256,15 +278,20 @@ fn with_apple_patch(checkout: &Path, build: impl FnOnce() -> Result<()>) -> Resu
     result
 }
 
-fn compile(src: &Path, out: &Path, target: &Target, link_upstream_sample: bool) -> Result<()> {
+fn compile(
+    src: &Path,
+    out: &Path,
+    target: &Target,
+    link_upstream_sample: bool,
+    sccache: bool,
+) -> Result<()> {
     let gn = src.join(if cfg!(windows) {
         "gn/out/gn.exe"
     } else {
         "gn/out/gn"
     });
-    println!("cargo:rerun-if-env-changed=CHEESE_CRONET_SCCACHE");
     let mut args = gn_args(target);
-    if matches!(env::var("CHEESE_CRONET_SCCACHE").as_deref(), Ok("1")) {
+    if sccache {
         args.push_str(r#" cc_wrapper="sccache""#);
     }
     run(Command::new(gn)

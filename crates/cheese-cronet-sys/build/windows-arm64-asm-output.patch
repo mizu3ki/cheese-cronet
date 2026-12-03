@@ -1,0 +1,8 @@
+--- a/src/build/toolchain/win/toolchain.gni
++++ b/src/build/toolchain/win/toolchain.gni
+@@ -295,4 +295,4 @@
+           }
+-          ml += " -c -o{{output}} $show_includes"
++          ml += " -c -o {{output}} $show_includes"
+           is_msvc_assembler = false
+           depsformat = "msvc"
