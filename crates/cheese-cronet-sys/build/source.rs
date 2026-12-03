@@ -64,7 +64,13 @@ pub(super) fn bundle(
     if !revision.status.success() || String::from_utf8_lossy(&revision.stdout).trim() != REVISION {
         return Err(format!("NaiveProxy submodule must be checked out at {REVISION}").into());
     }
-    let work = out.join("cronet").join(triple);
+    let cargo_work = out.join("cronet").join(triple);
+    let work = if target.os == "win" {
+        // Ninja's MSVC dependency scanner still uses GetFullPathNameA.
+        src.join("out").join(format!("cheese-{}", target.cpu))
+    } else {
+        cargo_work.clone()
+    };
     let lock_path = src.join("out/.cheese-cronet-toolchain.lock");
     fs::create_dir_all(lock_path.parent().unwrap())?;
     let lock = fs::File::create(lock_path)?;
@@ -73,8 +79,14 @@ pub(super) fn bundle(
     prepare(&src, &work, target)?;
     let export = env::var_os("CHEESE_CRONET_EXPORT_DIR");
     compile(&src, &work, target, export.is_some())?;
-    let dir = work.join("obj/components/cronet");
-    let link = parse_link_info(triple, &dir)?;
+    let native_dir = work.join("obj/components/cronet");
+    let dir = cargo_work.join("obj/components/cronet");
+    let link = parse_link_info(triple, &native_dir)?;
+    if native_dir != dir {
+        fs::create_dir_all(&dir)?;
+        let name = target.archive_name();
+        fs::copy(native_dir.join(name), dir.join(name))?;
+    }
     fs::write(dir.join(LINK_INFO), serde_json::to_vec_pretty(&link)?)?;
     if let Some(export) = export {
         let export = PathBuf::from(export);
