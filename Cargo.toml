@@ -1,6 +1,11 @@
-[package]
-name = "cheese-cronet"
-version = "0.1.0"
-edition = "2024"
+[workspace]
+members = ["crates/cheese-cronet-sys", "crates/cheese-cronet", "crates/cheese-naive"]
+resolver = "3"
 
-[dependencies]
+[workspace.package]
+license = "GPL-3.0-only"
+repository = "https://github.com/mizu3ki/cheese-cronet"
+
+[workspace.lints.clippy]
+cognitive_complexity = "warn"
+too_many_lines = "warn"

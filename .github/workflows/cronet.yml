@@ -1,0 +1,169 @@
+name: Build static Cronet
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: matrix
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+
+          targets = json.loads(Path("crates/cheese-cronet-sys/targets.json").read_text())
+          matrix = [
+              {"target": target, "runner": config["runner"], "os": config["os"]}
+              for target, config in targets.items()
+          ]
+          print(f"matrix={json.dumps({'include': matrix}, separators=(',', ':'))}")
+          PY
+
+  build:
+    needs: targets
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET_TRIPLE: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Check out pinned SagerNet NaiveProxy
+        run: git submodule update --init --checkout --depth 1 third_party/naiveproxy
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build zstd pkg-config
+
+      - name: Refresh the Debian sysroot keyring
+        if: matrix.os == 'linux' || matrix.os == 'openwrt' || matrix.os == 'android'
+        run: |
+          cd third_party/naiveproxy/src/build/linux/sysroot_scripts
+          rm -f keyring.gpg
+          GPG_TTY=/dev/null ./generate_keyring.sh
+
+      - name: Install macOS Ninja
+        if: runner.os == 'macOS'
+        run: command -v ninja || brew install ninja
+
+      - name: Install Windows build tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y
+          }
+          if (!(Get-Command sccache -ErrorAction SilentlyContinue)) {
+            choco install sccache -y
+          }
+
+      - name: Validate the Release tag
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "$(cat crates/cheese-cronet-sys/release-tag.txt)"
+
+      - name: Build and link the upstream static sample
+        env:
+          CHEESE_CRONET_BUILD_TARGET: ${{ matrix.target }}
+          CHEESE_CRONET_EXPORT_DIR: ${{ github.workspace }}/bundle
+        run: cargo +stable check --locked -p cheese-cronet-sys
+
+      - name: Link the Rust smoke test
+        if: runner.os == 'Windows' || matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-apple-darwin'
+        env:
+          CHEESE_CRONET_LIB_DIR: ${{ github.workspace }}/bundle
+        run: |
+          rustup target add --toolchain stable "$TARGET_TRIPLE"
+          host=$(rustc +stable -vV | sed -n 's/^host: //p')
+          if [[ "$host" == "$TARGET_TRIPLE" ]]; then
+            cargo +stable test --locked --workspace --features download-binaries --target "$TARGET_TRIPLE"
+          else
+            cargo +stable test --locked -p cheese-cronet-sys --features download-binaries --test link --target "$TARGET_TRIPLE" --no-run
+          fi
+
+      - name: Package the static library and notices
+        run: |
+          cp LICENSE THIRD_PARTY_NOTICE bundle/
+          python - <<'PY'
+          from pathlib import Path
+          import re, shutil, subprocess
+
+          source = Path("third_party/naiveproxy")
+          files = subprocess.check_output(["git", "-C", str(source), "ls-files", "-z"])
+          for entry in files.decode().split("\0"):
+              path = Path(entry)
+              if re.match(r"^(LICENSE|COPYING|NOTICE)([._-]|$)", path.name, re.IGNORECASE):
+                  destination = Path("bundle/licenses/naiveproxy") / path
+                  destination.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copyfile(source / path, destination)
+          PY
+          mkdir -p dist
+          tar -C bundle -czf "dist/cheese-cronet-${TARGET_TRIPLE}.tar.gz" .
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cronet-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: cronet-*
+          path: release/
+          merge-multiple: true
+
+      - name: Check asset coverage and include corresponding source
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          targets = json.loads(Path("crates/cheese-cronet-sys/targets.json").read_text())
+          expected = {f"cheese-cronet-{target}.tar.gz" for target in targets}
+          actual = {asset.name for asset in Path("release").glob("*.tar.gz")}
+          if actual != expected:
+              raise SystemExit(f"Missing assets: {expected - actual}. Unexpected assets: {actual - expected}.")
+          PY
+          (cd release && sha256sum cheese-cronet-*.tar.gz > SHA256SUMS)
+          git submodule update --init --checkout --depth 1 third_party/naiveproxy
+          git archive --format=tar.gz --prefix=cheese-cronet/ HEAD > release/cheese-cronet-source.tar.gz
+          git -C third_party/naiveproxy archive --format=tar.gz --prefix=naiveproxy/ HEAD > release/naiveproxy-source.tar.gz
+
+      - name: Publish the static libraries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --verify-tag --generate-notes

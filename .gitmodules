@@ -1,0 +1,4 @@
+[submodule "third_party/naiveproxy"]
+	path = third_party/naiveproxy
+	url = https://github.com/SagerNet/naiveproxy.git
+	update = none

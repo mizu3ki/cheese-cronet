@@ -1,0 +1,10 @@
+# Third-party notices
+
+Static Cronet is built from the pinned SagerNet NaiveProxy checkout. The
+distribution includes the relevant upstream copyright and license files under
+`licenses/naiveproxy/`. The matching upstream source and Cheese build sources
+are available beside the libraries on the release page.
+
+The source build and release matrix are adapted from SagerNet cronet-go,
+Copyright (C) 2022 by nekohasekai <contact-sagernet@sekai.icu>, under GPL version
+3 or later. See https://github.com/SagerNet/cronet-go/blob/e265295f7be0bc2209ec36078028667e6b9c217e/LICENSE.

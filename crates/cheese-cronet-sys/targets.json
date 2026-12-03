@@ -1,0 +1,249 @@
+{
+  "x86_64-unknown-linux-gnu": {
+    "runner": "ubuntu-24.04",
+    "os": "linux",
+    "cpu": "x64",
+    "sysroot": "out/sysroot-build/bullseye/bullseye_amd64_staging",
+    "flags": []
+  },
+  "aarch64-unknown-linux-gnu": {
+    "runner": "ubuntu-24.04",
+    "os": "linux",
+    "cpu": "arm64",
+    "sysroot": "out/sysroot-build/bullseye/bullseye_arm64_staging",
+    "flags": []
+  },
+  "i686-unknown-linux-gnu": {
+    "runner": "ubuntu-24.04",
+    "os": "linux",
+    "cpu": "x86",
+    "sysroot": "out/sysroot-build/bullseye/bullseye_i386_staging",
+    "flags": []
+  },
+  "armv7-unknown-linux-gnueabihf": {
+    "runner": "ubuntu-24.04",
+    "os": "linux",
+    "cpu": "arm",
+    "sysroot": "out/sysroot-build/bullseye/bullseye_armhf_staging",
+    "flags": []
+  },
+  "loongarch64-unknown-linux-gnu": {
+    "runner": "ubuntu-24.04",
+    "os": "linux",
+    "cpu": "loong64",
+    "sysroot": "out/sysroot-build/sid/sid_loong64_staging",
+    "flags": []
+  },
+  "mipsel-unknown-linux-gnu": {
+    "runner": "ubuntu-24.04",
+    "os": "linux",
+    "cpu": "mipsel",
+    "sysroot": "out/sysroot-build/bullseye/bullseye_mipsel_staging",
+    "flags": [
+      "mips_arch_variant=\"r2\"",
+      "mips_fpu_mode=\"fpxx\""
+    ]
+  },
+  "mips64el-unknown-linux-gnuabi64": {
+    "runner": "ubuntu-24.04",
+    "os": "linux",
+    "cpu": "mips64el",
+    "sysroot": "out/sysroot-build/bullseye/bullseye_mips64el_staging",
+    "flags": []
+  },
+  "riscv64gc-unknown-linux-gnu": {
+    "runner": "ubuntu-24.04",
+    "os": "linux",
+    "cpu": "riscv64",
+    "sysroot": "out/sysroot-build/trixie/trixie_riscv64_staging",
+    "flags": []
+  },
+  "x86_64-unknown-linux-musl": {
+    "runner": "ubuntu-24.04",
+    "os": "openwrt",
+    "cpu": "x64",
+    "sysroot": "out/sysroot-build/openwrt/23.05.5/x86_64",
+    "openwrt": {
+      "target": "x86",
+      "subtarget": "64",
+      "arch": "x86_64",
+      "release": "23.05.5",
+      "gcc_ver": "12.3.0"
+    },
+    "flags": []
+  },
+  "aarch64-unknown-linux-musl": {
+    "runner": "ubuntu-24.04",
+    "os": "openwrt",
+    "cpu": "arm64",
+    "sysroot": "out/sysroot-build/openwrt/23.05.5/aarch64",
+    "openwrt": {
+      "target": "armsr",
+      "subtarget": "armv8",
+      "arch": "aarch64",
+      "release": "23.05.5",
+      "gcc_ver": "12.3.0"
+    },
+    "flags": []
+  },
+  "i686-unknown-linux-musl": {
+    "runner": "ubuntu-24.04",
+    "os": "openwrt",
+    "cpu": "x86",
+    "sysroot": "out/sysroot-build/openwrt/23.05.5/i386_pentium4",
+    "openwrt": {
+      "target": "x86",
+      "subtarget": "generic",
+      "arch": "i386_pentium4",
+      "release": "23.05.5",
+      "gcc_ver": "12.3.0"
+    },
+    "flags": []
+  },
+  "armv7-unknown-linux-musleabihf": {
+    "runner": "ubuntu-24.04",
+    "os": "openwrt",
+    "cpu": "arm",
+    "sysroot": "out/sysroot-build/openwrt/23.05.5/arm_cortex-a9_vfpv3-d16",
+    "openwrt": {
+      "target": "mvebu",
+      "subtarget": "cortexa9",
+      "arch": "arm_cortex-a9_vfpv3-d16",
+      "release": "23.05.5",
+      "gcc_ver": "12.3.0"
+    },
+    "flags": [
+      "arm_arch=\"armv7-a\"",
+      "arm_fpu=\"vfpv3-d16\"",
+      "arm_float_abi=\"hard\"",
+      "arm_use_neon=false"
+    ]
+  },
+  "loongarch64-unknown-linux-musl": {
+    "runner": "ubuntu-24.04",
+    "os": "openwrt",
+    "cpu": "loong64",
+    "sysroot": "out/sysroot-build/openwrt/24.10.5/loongarch64",
+    "openwrt": {
+      "target": "loongarch64",
+      "subtarget": "generic",
+      "arch": "loongarch64",
+      "release": "24.10.5",
+      "gcc_ver": "13.3.0"
+    },
+    "flags": []
+  },
+  "mipsel-unknown-linux-musl": {
+    "runner": "ubuntu-24.04",
+    "os": "openwrt",
+    "cpu": "mipsel",
+    "sysroot": "out/sysroot-build/openwrt/23.05.5/mipsel_24kc",
+    "openwrt": {
+      "target": "ramips",
+      "subtarget": "rt305x",
+      "arch": "mipsel_24kc",
+      "release": "23.05.5",
+      "gcc_ver": "12.3.0"
+    },
+    "flags": [
+      "mips_float_abi=\"soft\"",
+      "mips_arch_variant=\"r2\""
+    ]
+  },
+  "riscv64gc-unknown-linux-musl": {
+    "runner": "ubuntu-24.04",
+    "os": "openwrt",
+    "cpu": "riscv64",
+    "sysroot": "out/sysroot-build/openwrt/23.05.5/riscv64",
+    "openwrt": {
+      "target": "sifiveu",
+      "subtarget": "generic",
+      "arch": "riscv64",
+      "release": "23.05.5",
+      "gcc_ver": "12.3.0"
+    },
+    "flags": []
+  },
+  "aarch64-apple-darwin": {
+    "runner": "macos-26",
+    "os": "mac",
+    "cpu": "arm64"
+  },
+  "aarch64-pc-windows-msvc": {
+    "runner": "windows-2022",
+    "os": "win",
+    "cpu": "arm64"
+  },
+  "x86_64-apple-darwin": {
+    "runner": "macos-26",
+    "os": "mac",
+    "cpu": "x64"
+  },
+  "x86_64-pc-windows-msvc": {
+    "runner": "windows-2022",
+    "os": "win",
+    "cpu": "x64"
+  },
+  "aarch64-apple-ios": {
+    "runner": "macos-26",
+    "os": "ios",
+    "cpu": "arm64",
+    "apple_platform": "iphoneos",
+    "apple_environment": "device"
+  },
+  "aarch64-apple-ios-sim": {
+    "runner": "macos-26",
+    "os": "ios",
+    "cpu": "arm64",
+    "apple_platform": "iphoneos",
+    "apple_environment": "simulator"
+  },
+  "x86_64-apple-ios": {
+    "runner": "macos-26",
+    "os": "ios",
+    "cpu": "x64",
+    "apple_platform": "iphoneos",
+    "apple_environment": "simulator"
+  },
+  "aarch64-apple-tvos": {
+    "runner": "macos-26",
+    "os": "ios",
+    "cpu": "arm64",
+    "apple_platform": "tvos",
+    "apple_environment": "device"
+  },
+  "aarch64-apple-tvos-sim": {
+    "runner": "macos-26",
+    "os": "ios",
+    "cpu": "arm64",
+    "apple_platform": "tvos",
+    "apple_environment": "simulator"
+  },
+  "x86_64-apple-tvos": {
+    "runner": "macos-26",
+    "os": "ios",
+    "cpu": "x64",
+    "apple_platform": "tvos",
+    "apple_environment": "simulator"
+  },
+  "aarch64-linux-android": {
+    "runner": "ubuntu-22.04",
+    "os": "android",
+    "cpu": "arm64"
+  },
+  "x86_64-linux-android": {
+    "runner": "ubuntu-22.04",
+    "os": "android",
+    "cpu": "x64"
+  },
+  "armv7-linux-androideabi": {
+    "runner": "ubuntu-22.04",
+    "os": "android",
+    "cpu": "arm"
+  },
+  "i686-linux-android": {
+    "runner": "ubuntu-22.04",
+    "os": "android",
+    "cpu": "x86"
+  }
+}

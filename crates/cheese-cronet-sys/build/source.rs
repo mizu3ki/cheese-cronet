@@ -1,0 +1,229 @@
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use super::{CHROMIUM, LINK_INFO, LinkInfo, REVISION, Result, Target};
+
+// Keep the source build configuration aligned with SagerNet's cronet-go builder.
+// Copyright (C) 2022 by nekohasekai <contact-sagernet@sekai.icu>
+// SPDX-License-Identifier: GPL-3.0-or-later
+const FLAGS: &str = r#"
+is_official_build=true is_debug=false is_component_build=false is_clang=true
+is_cronet_build=true use_clang_modules=false use_thin_lto=false chrome_pgo_phase=0
+fatal_linker_warnings=false treat_warnings_as_errors=false use_udev=false use_aura=false
+use_ozone=false use_gio=false use_glib=false use_kerberos=false disable_zstd_filter=false
+enable_reporting=false enable_bracketed_proxy_uris=true enable_quic_proxy_support=true
+use_nss_certs=false enable_backup_ref_ptr_support=false enable_dangling_raw_ptr_checks=false
+exclude_unwind_tables=true enable_resource_allowlist_generation=false
+symbol_level=0 enable_dsyms=false optimize_for_size=true
+"#;
+
+pub(super) fn target(cargo_target: String) -> Result<(String, bool)> {
+    println!("cargo:rerun-if-env-changed=CHEESE_CRONET_EXPORT_DIR");
+    println!("cargo:rerun-if-env-changed=CHEESE_CRONET_BUILD_TARGET");
+    let exporting = env::var_os("CHEESE_CRONET_EXPORT_DIR").is_some();
+    match env::var("CHEESE_CRONET_BUILD_TARGET") {
+        Ok(target) if exporting => Ok((target, true)),
+        Ok(_) => Err("CHEESE_CRONET_BUILD_TARGET requires CHEESE_CRONET_EXPORT_DIR".into()),
+        Err(_) => Ok((cargo_target, exporting)),
+    }
+}
+
+pub(super) fn bundle(
+    triple: &str,
+    target: &Target,
+    checkout: &Path,
+    out: &Path,
+) -> Result<PathBuf> {
+    let src = checkout.join("src");
+    if !src.join("get-clang.sh").is_file() {
+        return Err(format!(
+            "missing {}. Run git submodule update --init --checkout third_party/naiveproxy, or enable download-binaries.",
+            src.join("get-clang.sh").display()
+        ).into());
+    }
+    let src = src.canonicalize()?;
+    println!(
+        "cargo:rerun-if-changed={}",
+        checkout.join("CHROMIUM_VERSION").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        src.join("components/cronet/BUILD.gn").display()
+    );
+    if fs::read_to_string(checkout.join("CHROMIUM_VERSION"))?.trim() != CHROMIUM {
+        return Err(format!("NaiveProxy submodule must use Chromium {CHROMIUM}").into());
+    }
+    let revision = Command::new("git")
+        .current_dir(checkout)
+        .args(["rev-parse", "HEAD"])
+        .output()?;
+    if !revision.status.success() || String::from_utf8_lossy(&revision.stdout).trim() != REVISION {
+        return Err(format!("NaiveProxy submodule must be checked out at {REVISION}").into());
+    }
+    let work = out.join("cronet").join(triple);
+    let lock_path = src.join("out/.cheese-cronet-toolchain.lock");
+    fs::create_dir_all(lock_path.parent().unwrap())?;
+    let lock = fs::File::create(lock_path)?;
+    lock.lock()?;
+
+    prepare(&src, target)?;
+    let export = env::var_os("CHEESE_CRONET_EXPORT_DIR");
+    compile(&src, &work, target, export.is_some())?;
+    let dir = work.join("obj/components/cronet");
+    let link = parse_link_info(triple, &dir)?;
+    fs::write(dir.join(LINK_INFO), serde_json::to_vec_pretty(&link)?)?;
+    if let Some(export) = export {
+        let export = PathBuf::from(export);
+        fs::create_dir_all(&export)?;
+        for name in [target.archive_name(), LINK_INFO] {
+            fs::copy(dir.join(name), export.join(name))?;
+        }
+    }
+    Ok(dir)
+}
+
+fn prepare(src: &Path, target: &Target) -> Result<()> {
+    let host = env::var("HOST")?;
+    if host == "x86_64-unknown-linux-gnu" && !(target.os == "linux" && target.cpu == "x64") {
+        get_clang(src, "linux", "x64", None)?;
+        #[cfg(unix)]
+        {
+            let link = src.join("build/linux/debian_bullseye_amd64-sysroot");
+            if !fs::exists(&link)? {
+                std::os::unix::fs::symlink(
+                    src.join("out/sysroot-build/bullseye/bullseye_amd64_staging"),
+                    link,
+                )?;
+            }
+        }
+    }
+    let openwrt = target.openwrt.as_ref().map(|sdk| {
+        sdk.iter()
+            .map(|(k, v)| format!(r#"{k}="{v}""#))
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
+    get_clang(src, &target.os, &target.cpu, openwrt.as_deref())
+}
+
+fn get_clang(src: &Path, os: &str, cpu: &str, openwrt: Option<&str>) -> Result<()> {
+    let mut command = Command::new("bash");
+    command
+        .current_dir(src)
+        .arg("./get-clang.sh")
+        .env(
+            "EXTRA_FLAGS",
+            format!(r#"target_os="{os}" target_cpu="{cpu}""#),
+        )
+        .env_remove("OPENWRT_FLAGS");
+    if let Some(openwrt) = openwrt {
+        command.env("OPENWRT_FLAGS", openwrt);
+    }
+    run(&mut command)
+}
+
+fn compile(src: &Path, out: &Path, target: &Target, export: bool) -> Result<()> {
+    let gn = src.join(if cfg!(windows) {
+        "gn/out/gn.exe"
+    } else {
+        "gn/out/gn"
+    });
+    let args = gn_args(target);
+    run(Command::new(gn)
+        .current_dir(src)
+        .env("DEPOT_TOOLS_WIN_TOOLCHAIN", "0")
+        .arg("gen")
+        .arg(out)
+        .arg(format!("--args={args}")))?;
+    let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "1".into());
+    let mut ninja = Command::new("ninja");
+    ninja
+        .arg("-C")
+        .arg(out)
+        .args(["-j", &jobs, "cronet_static"]);
+    if export {
+        ninja.arg("cronet_sample");
+    }
+    run(&mut ninja)
+}
+
+fn gn_args(target: &Target) -> String {
+    let mut args = format!(
+        r#"{FLAGS} target_os="{}" target_cpu="{}""#,
+        target.os, target.cpu
+    );
+    match &target.sysroot {
+        Some(sysroot) => args.push_str(&format!(
+            r#" use_sysroot=true target_sysroot="//{sysroot}""#
+        )),
+        None => args.push_str(" use_sysroot=false"),
+    }
+    match target.os.as_str() {
+        "linux" | "openwrt" if target.cpu == "x64" => {
+            args.push_str(" use_cfi_icall=false is_cfi=false")
+        }
+        "mac" => args.push_str(" mac_allow_system_xcode_for_official_builds_for_testing=true"),
+        "android" => args.push_str(" default_min_sdk_version=23"),
+        _ => {}
+    }
+    if target.os == "openwrt" {
+        args.push_str(" build_static=true use_allocator_shim=false use_partition_alloc=false");
+    }
+    if let (Some(platform), Some(environment)) = (&target.apple_platform, &target.apple_environment)
+    {
+        args.push_str(&format!(
+            r#" target_platform="{platform}" target_environment="{environment}" ios_deployment_target="15.0" ios_enable_code_signing=false enable_built_in_dns=true ios_partition_alloc_enabled=false"#
+        ));
+    }
+    args.push(' ');
+    args.push_str(&target.flags.join(" "));
+    args
+}
+
+fn parse_link_info(triple: &str, dir: &Path) -> Result<LinkInfo> {
+    let sample = fs::read_to_string(dir.join("cronet_sample.ninja"))?;
+    let mut info = LinkInfo {
+        target: triple.to_owned(),
+        source_revision: REVISION.to_owned(),
+        chromium_version: CHROMIUM.to_owned(),
+        libraries: Vec::new(),
+        frameworks: Vec::new(),
+    };
+    for line in sample.lines().map(str::trim) {
+        if let Some(libs) = line.strip_prefix("libs = ") {
+            for lib in libs.split_whitespace() {
+                let library = lib.strip_prefix("-l").or_else(|| lib.strip_suffix(".lib"));
+                if let Some(library) = library {
+                    info.libraries.push(library.to_owned());
+                }
+            }
+        }
+        if let Some(frameworks) = line.strip_prefix("frameworks = ") {
+            let mut words = frameworks.split_whitespace();
+            while let Some(word) = words.next() {
+                if word == "-framework" {
+                    info.frameworks.push(
+                        words
+                            .next()
+                            .ok_or("missing framework in cronet_sample.ninja")?
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(info)
+}
+
+fn run(command: &mut Command) -> Result<()> {
+    let status = command
+        .status()
+        .map_err(|error| format!("could not run {command:?}: {error}"))?;
+    if !status.success() {
+        return Err(format!("{command:?} exited with {status}").into());
+    }
+    Ok(())
+}
