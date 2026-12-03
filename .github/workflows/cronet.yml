@@ -51,28 +51,45 @@ jobs:
       - name: Check out pinned SagerNet NaiveProxy
         run: git submodule update --init --checkout --depth 1 third_party/naiveproxy
 
+      - name: Validate the Release tag
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "$(cat crates/cheese-cronet-sys/release-tag.txt)"
+
+      - name: Identify native build inputs
+        id: native
+        run: |
+          echo "revision=$(git -C third_party/naiveproxy rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "image_version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Cronet static library
+        id: cronet-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bundle/
+          key: cronet-bundle-v1-${{ matrix.target }}-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.native.outputs.image_version }}-${{ steps.native.outputs.revision }}-${{ hashFiles('.github/workflows/cronet.yml', '.cargo/config.toml', 'Cargo.lock', 'Cargo.toml', 'crates/cheese-cronet-sys/Cargo.toml', 'crates/cheese-cronet-sys/targets.json', 'crates/cheese-cronet-sys/build/**') }}
+
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --no-self-update
 
       - name: Install Linux build tools
-        if: runner.os == 'Linux'
+        if: steps.cronet-cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build zstd pkg-config
 
       - name: Refresh the Debian sysroot keyring
-        if: matrix.os == 'linux' || matrix.os == 'openwrt' || matrix.os == 'android'
+        if: steps.cronet-cache.outputs.cache-hit != 'true' && (matrix.os == 'linux' || matrix.os == 'openwrt' || matrix.os == 'android')
         run: |
           cd third_party/naiveproxy/src/build/linux/sysroot_scripts
           rm -f keyring.gpg
           GPG_TTY=/dev/null ./generate_keyring.sh
 
       - name: Install macOS Ninja
-        if: runner.os == 'macOS'
+        if: steps.cronet-cache.outputs.cache-hit != 'true' && runner.os == 'macOS'
         run: command -v ninja || brew install ninja
 
       - name: Install Windows build tools
-        if: runner.os == 'Windows'
+        if: steps.cronet-cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
           if (!(Get-Command ninja -ErrorAction SilentlyContinue)) {
@@ -82,15 +99,38 @@ jobs:
             choco install sccache -y
           }
 
-      - name: Validate the Release tag
-        if: github.ref_type == 'tag'
-        run: test "$GITHUB_REF_NAME" = "$(cat crates/cheese-cronet-sys/release-tag.txt)"
+      - name: Restore pinned Clang and GN
+        if: steps.cronet-cache.outputs.cache-hit != 'true'
+        id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            third_party/naiveproxy/src/third_party/llvm-build/Release+Asserts
+            third_party/naiveproxy/src/gn/out
+          key: cronet-tools-v1-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.native.outputs.revision }}
 
       - name: Build and link the upstream static sample
+        if: steps.cronet-cache.outputs.cache-hit != 'true'
         env:
           CHEESE_CRONET_BUILD_TARGET: ${{ matrix.target }}
           CHEESE_CRONET_EXPORT_DIR: ${{ github.workspace }}/bundle
         run: cargo +stable check --locked -p cheese-cronet-sys
+
+      - name: Save the Cronet static library
+        if: steps.cronet-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bundle/
+          key: ${{ steps.cronet-cache.outputs.cache-primary-key }}
+
+      - name: Save pinned Clang and GN
+        if: steps.cronet-cache.outputs.cache-hit != 'true' && steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            third_party/naiveproxy/src/third_party/llvm-build/Release+Asserts
+            third_party/naiveproxy/src/gn/out
+          key: ${{ steps.tools-cache.outputs.cache-primary-key }}
 
       - name: Link the Rust smoke test
         if: runner.os == 'Windows' || matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-apple-darwin'
