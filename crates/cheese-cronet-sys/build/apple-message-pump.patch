@@ -1,0 +1,29 @@
+--- a/src/base/features.cc
++++ b/src/base/features.cc
+@@ -23,10 +23,13 @@
+
+ #if BUILDFLAG(IS_APPLE)
+ #include "base/files/file.h"
++#include "base/message_loop/ios_cronet_buildflags.h"
+ #include "base/message_loop/message_pump_apple.h"
+ #include "base/synchronization/condition_variable.h"
+
+-#if !BUILDFLAG(IS_IOS) || !BUILDFLAG(USE_BLINK)
++#if !BUILDFLAG(IS_IOS) ||                                \
++    (!BUILDFLAG(USE_BLINK) && !BUILDFLAG(CRONET_BUILD) && \
++     !BUILDFLAG(IS_IOS_TVOS))
+ #include "base/message_loop/message_pump_kqueue.h"
+ #endif
+
+@@ -270,7 +273,9 @@
+ #if BUILDFLAG(IS_APPLE)
+   MessagePumpCFRunLoopBase::InitializeFeatures();
+
+-// Kqueue is not used for ios blink.
+-#if !BUILDFLAG(IS_IOS) || !BUILDFLAG(USE_BLINK)
++// iOS Cronet and tvOS use MessagePumpIOSForIO. iOS Blink also skips Kqueue.
++#if !BUILDFLAG(IS_IOS) ||                                \
++    (!BUILDFLAG(USE_BLINK) && !BUILDFLAG(CRONET_BUILD) && \
++     !BUILDFLAG(IS_IOS_TVOS))
+   MessagePumpKqueue::InitializeFeatures();
+ #endif

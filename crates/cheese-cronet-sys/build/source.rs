@@ -1,10 +1,12 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 use super::{CHROMIUM, LINK_INFO, LinkInfo, REVISION, Result, Target};
+
+const APPLE_MOBILE_DEPLOYMENT_TARGET: &str = "15.0";
 
 // Keep the source build configuration aligned with SagerNet's cronet-go builder.
 // Copyright (C) 2022 by nekohasekai <contact-sagernet@sekai.icu>
@@ -78,10 +80,24 @@ pub(super) fn bundle(
 
     prepare(&src, &work, target)?;
     let export = env::var_os("CHEESE_CRONET_EXPORT_DIR");
-    compile(&src, &work, target, export.is_some())?;
+    let apple_mobile = target.apple_platform.is_some();
+    if apple_mobile {
+        with_apple_patch(checkout, || compile(&src, &work, target, false))?;
+    } else {
+        compile(&src, &work, target, export.is_some())?;
+    }
     let native_dir = work.join("obj/components/cronet");
     let dir = cargo_work.join("obj/components/cronet");
     let link = parse_link_info(triple, &native_dir)?;
+    if export.is_some() && apple_mobile {
+        link_apple_sample(
+            &src,
+            &work,
+            target,
+            &native_dir.join(target.archive_name()),
+            &link,
+        )?;
+    }
     if native_dir != dir {
         fs::create_dir_all(&dir)?;
         let name = target.archive_name();
@@ -210,7 +226,37 @@ fn configure_openwrt_download(_command: &mut Command, _out: &Path) -> Result<()>
     Ok(())
 }
 
-fn compile(src: &Path, out: &Path, target: &Target, export: bool) -> Result<()> {
+fn with_apple_patch(checkout: &Path, build: impl FnOnce() -> Result<()>) -> Result<()> {
+    let patch = "build/apple-message-pump.patch";
+    println!("cargo:rerun-if-changed={patch}");
+    let patch = Path::new(env!("CARGO_MANIFEST_DIR")).join(patch);
+    let git_apply = |options: &[&str]| {
+        let mut git = Command::new("git");
+        git.current_dir(checkout)
+            .arg("apply")
+            .args(options)
+            .arg("--")
+            .arg(&patch);
+        git
+    };
+
+    // The toolchain lock also covers the temporary patch. Respect a checkout
+    // that already contains the fix.
+    if git_apply(&["--reverse", "--check"])
+        .stderr(Stdio::null())
+        .status()?
+        .success()
+    {
+        return build();
+    }
+
+    run(&mut git_apply(&[]))?;
+    let result = build();
+    run(&mut git_apply(&["--reverse"]))?;
+    result
+}
+
+fn compile(src: &Path, out: &Path, target: &Target, link_upstream_sample: bool) -> Result<()> {
     let gn = src.join(if cfg!(windows) {
         "gn/out/gn.exe"
     } else {
@@ -229,7 +275,7 @@ fn compile(src: &Path, out: &Path, target: &Target, export: bool) -> Result<()> 
         .arg("-C")
         .arg(out)
         .args(["-j", &jobs, "cronet_static"]);
-    if export {
+    if link_upstream_sample {
         ninja.arg("cronet_sample");
     }
     run(&mut ninja)
@@ -260,12 +306,61 @@ fn gn_args(target: &Target) -> String {
     if let (Some(platform), Some(environment)) = (&target.apple_platform, &target.apple_environment)
     {
         args.push_str(&format!(
-            r#" target_platform="{platform}" target_environment="{environment}" ios_deployment_target="15.0" ios_enable_code_signing=false enable_built_in_dns=true ios_partition_alloc_enabled=false"#
+            r#" target_platform="{platform}" target_environment="{environment}" ios_deployment_target="{APPLE_MOBILE_DEPLOYMENT_TARGET}" ios_enable_code_signing=false enable_built_in_dns=true ios_partition_alloc_enabled=false"#
         ));
     }
     args.push(' ');
     args.push_str(&target.flags.join(" "));
     args
+}
+
+fn link_apple_sample(
+    src: &Path,
+    out: &Path,
+    target: &Target,
+    archive: &Path,
+    link: &LinkInfo,
+) -> Result<()> {
+    let (sdk, os, environment) = match (
+        target.apple_platform.as_deref(),
+        target.apple_environment.as_deref(),
+    ) {
+        (Some("iphoneos"), Some("device")) => ("iphoneos", "ios", ""),
+        (Some("iphoneos"), Some("simulator")) => ("iphonesimulator", "ios", "-simulator"),
+        (Some("tvos"), Some("device")) => ("appletvos", "tvos", ""),
+        (Some("tvos"), Some("simulator")) => ("appletvsimulator", "tvos", "-simulator"),
+        _ => return Err("unsupported Apple mobile SDK".into()),
+    };
+    let arch = if target.cpu == "x64" {
+        "x86_64"
+    } else {
+        &target.cpu
+    };
+    let clang_target = format!("{arch}-apple-{os}{APPLE_MOBILE_DEPLOYMENT_TARGET}{environment}");
+    let native = src.join("components/cronet/native");
+    let sample = "build/apple-smoke.c";
+    println!("cargo:rerun-if-changed={sample}");
+
+    // The GN sample also links libbase.a, whose Objective-C objects are already
+    // in the complete Cronet archive. Link the same inputs consumers receive.
+    let mut clang = Command::new("xcrun");
+    clang
+        .args(["--sdk", sdk, "clang", "-target", &clang_target, "-Wl,-ObjC"])
+        .arg("-I")
+        .arg(native.join("include"))
+        .arg("-I")
+        .arg(native.join("generated"))
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(sample))
+        .arg(archive)
+        .arg("-o")
+        .arg(out.join("cheese_cronet_sample"));
+    for library in &link.libraries {
+        clang.arg(format!("-l{library}"));
+    }
+    for framework in &link.frameworks {
+        clang.args(["-framework", framework]);
+    }
+    run(&mut clang)
 }
 
 fn parse_link_info(triple: &str, dir: &Path) -> Result<LinkInfo> {

@@ -109,7 +109,7 @@ jobs:
             third_party/naiveproxy/src/gn/out
           key: cronet-tools-v1-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.native.outputs.revision }}
 
-      - name: Build and link the upstream static sample
+      - name: Build and link the Cronet static library
         if: steps.cronet-cache.outputs.cache-hit != 'true'
         env:
           CHEESE_CRONET_BUILD_TARGET: ${{ matrix.target }}
