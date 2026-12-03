@@ -138,7 +138,7 @@ fn build() -> Result<()> {
     }
     LinkInfo::read(&dir, &triple, target)?.emit(&dir)?;
     if target.os == "win" {
-        println!("cargo:rustc-link-lib=static=libcpmt");
+        println!("cargo:rustc-link-lib=static:-bundle=libcpmt");
     }
     Ok(())
 }
