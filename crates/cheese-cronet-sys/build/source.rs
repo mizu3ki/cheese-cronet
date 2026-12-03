@@ -70,7 +70,7 @@ pub(super) fn bundle(
     let lock = fs::File::create(lock_path)?;
     lock.lock()?;
 
-    prepare(&src, target)?;
+    prepare(&src, &work, target)?;
     let export = env::var_os("CHEESE_CRONET_EXPORT_DIR");
     compile(&src, &work, target, export.is_some())?;
     let dir = work.join("obj/components/cronet");
@@ -86,7 +86,7 @@ pub(super) fn bundle(
     Ok(dir)
 }
 
-fn prepare(src: &Path, target: &Target) -> Result<()> {
+fn prepare(src: &Path, out: &Path, target: &Target) -> Result<()> {
     println!("cargo:rerun-if-env-changed=CHEESE_CRONET_BASH");
     let bash = bash()?;
     let host = env::var("HOST")?;
@@ -109,7 +109,13 @@ fn prepare(src: &Path, target: &Target) -> Result<()> {
             .collect::<Vec<_>>()
             .join(" ")
     });
-    get_clang(&bash, src, &target.os, &target.cpu, openwrt.as_deref())
+    get_clang(
+        &bash,
+        src,
+        &target.os,
+        &target.cpu,
+        openwrt.as_deref().map(|flags| (flags, out)),
+    )
 }
 
 fn bash() -> Result<PathBuf> {
@@ -142,7 +148,13 @@ fn bash() -> Result<PathBuf> {
     Err("Git for Windows Bash was not found. Install Git for Windows or set CHEESE_CRONET_BASH to its bin\\bash.exe.".into())
 }
 
-fn get_clang(bash: &Path, src: &Path, os: &str, cpu: &str, openwrt: Option<&str>) -> Result<()> {
+fn get_clang(
+    bash: &Path,
+    src: &Path,
+    os: &str,
+    cpu: &str,
+    openwrt: Option<(&str, &Path)>,
+) -> Result<()> {
     let mut command = Command::new(bash);
     command
         .current_dir(src)
@@ -152,10 +164,38 @@ fn get_clang(bash: &Path, src: &Path, os: &str, cpu: &str, openwrt: Option<&str>
             format!(r#"target_os="{os}" target_cpu="{cpu}""#),
         )
         .env_remove("OPENWRT_FLAGS");
-    if let Some(openwrt) = openwrt {
-        command.env("OPENWRT_FLAGS", openwrt);
+    if let Some((flags, out)) = openwrt {
+        command.env("OPENWRT_FLAGS", flags);
+        configure_openwrt_download(&mut command, out)?;
     }
     run(&mut command)
+}
+
+#[cfg(unix)]
+fn configure_openwrt_download(command: &mut Command, out: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = env::var_os("PATH").ok_or("PATH is required to locate curl")?;
+    let curl = env::split_paths(&path)
+        .map(|dir| dir.join("curl"))
+        .find(|curl| curl.is_file())
+        .ok_or("curl is required to download the OpenWrt toolchain")?;
+
+    let tools = out.join("openwrt-tools");
+    fs::create_dir_all(&tools)?;
+    let wrapper = tools.join("curl");
+    fs::write(&wrapper, include_bytes!("openwrt-curl.sh"))?;
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
+    let path = env::join_paths(std::iter::once(tools).chain(env::split_paths(&path)))?;
+    command
+        .env("CHEESE_CRONET_REAL_CURL", std::path::absolute(curl)?)
+        .env("PATH", path);
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn configure_openwrt_download(_command: &mut Command, _out: &Path) -> Result<()> {
+    Ok(())
 }
 
 fn compile(src: &Path, out: &Path, target: &Target, export: bool) -> Result<()> {
