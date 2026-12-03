@@ -147,7 +147,7 @@ jobs:
           key: ${{ steps.tools-cache.outputs.cache-primary-key }}
 
       - name: Link the Rust smoke test
-        if: runner.os == 'Windows' || matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-apple-darwin'
+        if: runner.os == 'Windows' || matrix.target == 'x86_64-unknown-linux-gnu' || endsWith(matrix.target, '-apple-darwin')
         env:
           CHEESE_CRONET_LIB_DIR: ${{ github.workspace }}/bundle
         run: |

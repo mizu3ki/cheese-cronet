@@ -165,7 +165,7 @@
     "flags": []
   },
   "aarch64-apple-darwin": {
-    "runner": "macos-26",
+    "runner": "macos-26-intel",
     "os": "mac",
     "cpu": "arm64"
   },
@@ -175,7 +175,7 @@
     "cpu": "arm64"
   },
   "x86_64-apple-darwin": {
-    "runner": "macos-26",
+    "runner": "macos-26-intel",
     "os": "mac",
     "cpu": "x64"
   },
@@ -185,42 +185,42 @@
     "cpu": "x64"
   },
   "aarch64-apple-ios": {
-    "runner": "macos-26",
+    "runner": "macos-26-intel",
     "os": "ios",
     "cpu": "arm64",
     "apple_platform": "iphoneos",
     "apple_environment": "device"
   },
   "aarch64-apple-ios-sim": {
-    "runner": "macos-26",
+    "runner": "macos-26-intel",
     "os": "ios",
     "cpu": "arm64",
     "apple_platform": "iphoneos",
     "apple_environment": "simulator"
   },
   "x86_64-apple-ios": {
-    "runner": "macos-26",
+    "runner": "macos-26-intel",
     "os": "ios",
     "cpu": "x64",
     "apple_platform": "iphoneos",
     "apple_environment": "simulator"
   },
   "aarch64-apple-tvos": {
-    "runner": "macos-26",
+    "runner": "macos-26-intel",
     "os": "ios",
     "cpu": "arm64",
     "apple_platform": "tvos",
     "apple_environment": "device"
   },
   "aarch64-apple-tvos-sim": {
-    "runner": "macos-26",
+    "runner": "macos-26-intel",
     "os": "ios",
     "cpu": "arm64",
     "apple_platform": "tvos",
     "apple_environment": "simulator"
   },
   "x86_64-apple-tvos": {
-    "runner": "macos-26",
+    "runner": "macos-26-intel",
     "os": "ios",
     "cpu": "x64",
     "apple_platform": "tvos",
