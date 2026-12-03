@@ -8,6 +8,9 @@ use url::Host;
 use crate::{BoxStream, Credentials, padding, valid_authority};
 
 /// An async callback providing the socket that Cronet should use to reach the proxy.
+///
+/// Apply [`DialOptions::socket_timeout`] to any resolution and dialing performed
+/// by the callback. Cronet can request another socket as it opens connections.
 pub type Dial<T> =
     Arc<dyn Fn(DialOptions) -> Pin<Box<dyn Future<Output = io::Result<T>> + Send>> + Send + Sync>;
 
@@ -44,6 +47,10 @@ pub struct ClientConfig {
 }
 
 /// A NaiveProxy outbound that obtains its network sockets from the caller.
+///
+/// Tunnels with equal [`DialOptions`] reuse the current engine. Changing the
+/// route revision opens a new engine for subsequent tunnels. Existing streams
+/// keep an engine reference so they can finish on the route that opened them.
 pub struct Client {
     lower: Carrier,
     config: ClientConfig,
@@ -109,6 +116,9 @@ impl Client {
     }
 
     /// Opens a CONNECT tunnel. The caller may pass a UDP-over-TCP service authority.
+    ///
+    /// A successful result means the proxy accepted CONNECT. The socket and
+    /// handshake budgets together bound the wait for its response headers.
     pub async fn connect(&self, target: &Authority, options: DialOptions) -> io::Result<BoxStream> {
         if !valid_authority(target) {
             return Err(io::Error::new(

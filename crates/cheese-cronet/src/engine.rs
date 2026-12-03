@@ -53,6 +53,11 @@ unsafe impl Sync for Engine {}
 
 impl Engine {
     /// Starts an HTTP/2 engine using the supplied TCP dialer.
+    ///
+    /// The dialer can be called on Cronet's worker threads for each connection
+    /// the engine needs. Returning a connected socket transfers ownership to
+    /// Cronet. The `host` identifies the proxy for TLS checks, and `port`
+    /// matches incoming dial requests. The supplied socket determines the route.
     pub fn start(
         host: &str,
         port: u16,
@@ -63,6 +68,10 @@ impl Engine {
     }
 
     /// Starts an HTTP/3 engine using the supplied QUIC datagram path.
+    ///
+    /// Return a connected UDP socket for every successful dial. Cronet takes
+    /// the socket and the wrapper aborts the associated relay when Cronet
+    /// reports that the socket has closed.
     pub fn start_quic(
         host: &str,
         port: u16,

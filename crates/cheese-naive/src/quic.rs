@@ -18,6 +18,9 @@ pub struct QuicServer {
 
 impl QuicServer {
     /// Wraps a bound UDP socket in a QUIC endpoint using HTTP/3 ALPN.
+    ///
+    /// Supply the certificate and key through `tls` and call on a Tokio
+    /// runtime. This constructor selects `h3` as the endpoint's ALPN.
     pub fn new(
         socket: std::net::UdpSocket,
         mut tls: rustls::ServerConfig,
@@ -42,6 +45,9 @@ impl QuicServer {
     }
 
     /// Serves CONNECT until the shutdown future resolves.
+    ///
+    /// Shutdown closes the endpoint, stops outstanding connection tasks, and
+    /// waits for the endpoint to become idle.
     pub async fn serve(self, shutdown: impl Future<Output = ()>) {
         tokio::pin!(shutdown);
         let mut connections = JoinSet::new();

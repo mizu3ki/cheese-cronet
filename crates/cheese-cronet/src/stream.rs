@@ -19,7 +19,8 @@ const BUFFER: usize = 16 * 1024;
 /// Response to an HTTP/2 or HTTP/3 CONNECT request.
 #[derive(Clone, Copy)]
 pub struct Reply {
-    /// Proxy HTTP status.
+    /// Proxy HTTP status, or zero if Cronet reports an unexpected protocol or
+    /// the response has no parseable status.
     pub status: u16,
     /// The proxy acknowledged the Naive padding header.
     pub padding: bool,
@@ -59,6 +60,9 @@ unsafe impl Send for Stream {}
 
 impl Engine {
     /// Starts a CONNECT request with the supplied headers.
+    ///
+    /// Success means the native stream accepted the request. Use [`Stream::reply`]
+    /// to check the HTTP status before writing tunnel data.
     pub fn connect(self: &Arc<Self>, url: &CStr, headers: &[(&CStr, &CStr)]) -> io::Result<Stream> {
         let state = Arc::new(State {
             inner: Mutex::new(Inner {
@@ -130,6 +134,9 @@ impl Engine {
 
 impl Stream {
     /// Waits for CONNECT response headers.
+    ///
+    /// Check [`Reply::status`] for successful CONNECT or a proxy error response.
+    /// A stream that terminates without response headers returns an I/O error.
     pub async fn reply(&mut self) -> io::Result<Reply> {
         poll_fn(|cx| {
             self.state.reply.register(cx.waker());
