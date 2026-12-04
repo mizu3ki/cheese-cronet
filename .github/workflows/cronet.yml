@@ -185,8 +185,18 @@ jobs:
             third_party/naiveproxy/src/gn/out
           key: ${{ steps.tools-cache.outputs.cache-primary-key }}
 
+      - name: Install the Linux ARM64 GNU linker
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          echo 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc' >> "$GITHUB_ENV"
+          echo 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=bfd' >> "$GITHUB_ENV"
+
       - name: Link the Rust smoke test
-        if: runner.os == 'Windows' || matrix.target == 'x86_64-unknown-linux-gnu' || endsWith(matrix.target, '-apple-darwin')
+        if: >-
+          runner.os == 'Windows' || matrix.target == 'x86_64-unknown-linux-gnu' ||
+          matrix.target == 'aarch64-unknown-linux-gnu' || endsWith(matrix.target, '-apple-darwin')
         env:
           CHEESE_CRONET_LIB_DIR: ${{ github.workspace }}/bundle
         run: |

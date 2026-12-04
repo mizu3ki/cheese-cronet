@@ -85,6 +85,9 @@ pub(super) fn bundle(
     let sccache = matches!(env::var("CHEESE_CRONET_SCCACHE").as_deref(), Ok("1"));
     let patch = if apple_mobile {
         Some("build/apple-message-pump.patch")
+    } else if target.os == "linux" && target.cpu == "arm64" {
+        // The default Rust linker on Linux ARM64 is GNU ld, which requires RELA here.
+        Some("build/linux-arm64-rela.patch")
     } else if sccache && target.os == "win" && target.cpu == "arm64" {
         // sccache's clang-cl parser needs a separate -o argument for assembly.
         Some("build/windows-arm64-asm-output.patch")
