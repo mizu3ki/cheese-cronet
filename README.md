@@ -46,13 +46,17 @@ static libraries and corresponding source to GitHub Releases.
 
 ## Publish the Rust crates
 
+Register `mizu3ki/cheese-cronet` and `publish-crates.yml` as a GitHub Trusted
+Publisher in the crates.io settings for each crate. Leave the environment field
+blank to match the publish job.
+
 Update the crate version and any corresponding workspace dependency versions,
 then push a `rust-v*` tag, such as `rust-v0.1.1`. The **Publish Rust crates**
 workflow tests a fresh `download-binaries` build using the GitHub Release
-pinned in `crates/cheese-cronet-sys/release-tag.txt`. After the test passes, it
-publishes the workspace crates to crates.io using the `CARGO_REGISTRY_TOKEN`
-Actions secret. Keep the pinned release when the existing static libraries
-still work with the updated crates.
+pinned in `crates/cheese-cronet-sys/release-tag.txt`. After the tests pass,
+the workflow exchanges its GitHub OIDC identity for a short-lived crates.io
+token and publishes the workspace crates. Keep the pinned release when the
+existing static libraries still work with the updated crates.
 
 When an update needs new static libraries, publish the pinned GitHub Release
 before pushing the Rust tag. If crate publication is interrupted, rerun the

@@ -4,11 +4,11 @@ on:
   push:
     tags: ['rust-v*']
 
-permissions:
-  contents: read
-
 jobs:
   publish-crates:
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -23,9 +23,13 @@ jobs:
       - name: Test download and linking from the GitHub Release
         run: cargo +stable test --locked --workspace --features download-binaries
 
+      - name: Authenticate to crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       - name: Publish to crates.io
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         shell: bash
         run: |
           manifests=$(cargo +stable metadata --no-deps --locked --format-version 1 | \
