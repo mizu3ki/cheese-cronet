@@ -4,6 +4,7 @@ resolver = "3"
 
 [workspace.package]
 license = "GPL-3.0-only"
+readme = "README.md"
 repository = "https://github.com/mizu3ki/cheese-cronet"
 
 [workspace.lints.clippy]

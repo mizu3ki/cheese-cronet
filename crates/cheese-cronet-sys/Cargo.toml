@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Rust FFI bindings and native linking for SagerNet's Cronet"
 edition = "2024"
 license.workspace = true
+readme.workspace = true
 repository.workspace = true
 links = "cheese_cronet"
 build = "build/main.rs"

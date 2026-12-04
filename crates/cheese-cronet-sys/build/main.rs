@@ -102,6 +102,11 @@ fn main() {
 }
 
 fn build() -> Result<()> {
+    println!("cargo:rerun-if-env-changed=DOCS_RS");
+    if env::var_os("DOCS_RS").is_some() {
+        return Ok(());
+    }
+
     println!("cargo:rerun-if-changed=targets.json");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let triple = env::var("TARGET")?;

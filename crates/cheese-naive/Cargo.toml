@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "NaiveProxy clients and servers for authenticated HTTP/2 and HTTP/3 CONNECT"
 edition = "2024"
 license.workspace = true
+readme.workspace = true
 repository.workspace = true
 
 [features]
