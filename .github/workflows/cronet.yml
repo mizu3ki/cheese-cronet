@@ -65,12 +65,21 @@ jobs:
       - name: Install Rust
         run: bash .github/scripts/cronet-native.sh install-rust
 
+      - name: Set up Python for the cache fingerprint
+        id: cache-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          update-environment: false
+
       - name: Identify native build inputs
         id: native
+        env:
+          CRONET_CACHE_PYTHON: ${{ steps.cache-python.outputs.python-path }}
         run: |
           echo "revision=$(git -C third_party/naiveproxy rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "image_version=$ImageVersion" >> "$GITHUB_OUTPUT"
-          dependencies=$(python .github/scripts/cronet-build-deps.py)
+          dependencies=$("$CRONET_CACHE_PYTHON" .github/scripts/cronet-build-deps.py)
           echo "dependencies=$dependencies" >> "$GITHUB_OUTPUT"
 
       - name: Restore the Cronet static library
