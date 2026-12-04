@@ -44,9 +44,16 @@ Run **Build static Cronet** manually to check and collect CI artifacts. A Git
 tag matching `crates/cheese-cronet-sys/release-tag.txt` publishes the matched
 static libraries and corresponding source to GitHub Releases.
 
-After the GitHub Release is available, the tag workflow tests a fresh
-`download-binaries` build and publishes the workspace crates to crates.io
-using the `CARGO_REGISTRY_TOKEN` Actions secret. For a new crate release,
-update the crate version and any corresponding workspace dependency versions
-before tagging. If publication is interrupted, rerun the failed jobs to
-publish any remaining versions.
+## Publish the Rust crates
+
+Update the crate version and any corresponding workspace dependency versions,
+then push a `rust-v*` tag, such as `rust-v0.1.1`. The **Publish Rust crates**
+workflow tests a fresh `download-binaries` build using the GitHub Release
+pinned in `crates/cheese-cronet-sys/release-tag.txt`. After the test passes, it
+publishes the workspace crates to crates.io using the `CARGO_REGISTRY_TOKEN`
+Actions secret. Keep the pinned release when the existing static libraries
+still work with the updated crates.
+
+When an update needs new static libraries, publish the pinned GitHub Release
+before pushing the Rust tag. If crate publication is interrupted, rerun the
+failed job to publish any remaining versions.

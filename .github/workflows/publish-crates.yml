@@ -1,0 +1,55 @@
+name: Publish Rust crates
+
+on:
+  push:
+    tags: ['rust-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  publish-crates:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust and the Cronet download cache
+        run: |
+          rustup toolchain install stable --profile minimal
+          echo "CHEESE_CRONET_CACHE_DIR=$RUNNER_TEMP/cronet-download" >> "$GITHUB_ENV"
+
+      - name: Test download and linking from the GitHub Release
+        run: cargo +stable test --locked --workspace --features download-binaries
+
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        shell: bash
+        run: |
+          manifests=$(cargo +stable metadata --no-deps --locked --format-version 1 | \
+            jq -er '.packages[] | [.name, .version, .repository] | @tsv')
+          packages=()
+          while IFS=$'\t' read -r name version repository; do
+            status=$(curl --silent --show-error --retry 3 --max-time 30 \
+              --user-agent "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --output "$RUNNER_TEMP/crate-version.json" --write-out '%{http_code}' \
+              "https://crates.io/api/v1/crates/$name/$version")
+            case "$status" in
+              404) packages+=(--package "$name") ;;
+              200)
+                if ! jq -e --arg repository "$repository" \
+                  '.version.repository == $repository and .version.yanked == false' \
+                  "$RUNNER_TEMP/crate-version.json" > /dev/null; then
+                  echo "$name@$version is yanked or belongs to a different repository." >&2
+                  exit 1
+                fi
+                echo "$name@$version is already published."
+                ;;
+              *) echo "Could not check $name@$version on crates.io (HTTP $status)." >&2; exit 1 ;;
+            esac
+          done <<< "$manifests"
+          if (( ${#packages[@]} )); then
+            cargo +stable publish --registry crates-io --features download-binaries "${packages[@]}"
+          fi
