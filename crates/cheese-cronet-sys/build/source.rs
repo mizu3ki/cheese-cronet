@@ -85,9 +85,6 @@ pub(super) fn bundle(
     let sccache = matches!(env::var("CHEESE_CRONET_SCCACHE").as_deref(), Ok("1"));
     let patch = if apple_mobile {
         Some("build/apple-message-pump.patch")
-    } else if target.os == "linux" && target.cpu == "arm64" {
-        // The default Rust linker on Linux ARM64 is GNU ld, which requires RELA here.
-        Some("build/linux-arm64-rela.patch")
     } else if sccache && target.os == "win" && target.cpu == "arm64" {
         // sccache's clang-cl parser needs a separate -o argument for assembly.
         Some("build/windows-arm64-asm-output.patch")
@@ -103,11 +100,14 @@ pub(super) fn bundle(
             sccache,
         )
     };
-    if let Some(patch) = patch {
-        with_source_patch(checkout, patch, build)?;
-    } else {
-        build()?;
-    }
+    // Downstream ELF linkers must be able to read the exported objects.
+    with_source_patch(checkout, "build/no-crel.patch", || {
+        if let Some(patch) = patch {
+            with_source_patch(checkout, patch, build)
+        } else {
+            build()
+        }
+    })?;
     let native_dir = work.join("obj/components/cronet");
     let dir = cargo_work.join("obj/components/cronet");
     let link = parse_link_info(triple, &native_dir)?;

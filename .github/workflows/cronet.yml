@@ -185,18 +185,8 @@ jobs:
             third_party/naiveproxy/src/gn/out
           key: ${{ steps.tools-cache.outputs.cache-primary-key }}
 
-      - name: Install the Linux ARM64 GNU linker
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-          echo 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc' >> "$GITHUB_ENV"
-          echo 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=bfd' >> "$GITHUB_ENV"
-
       - name: Link the Rust smoke test
-        if: >-
-          runner.os == 'Windows' || matrix.target == 'x86_64-unknown-linux-gnu' ||
-          matrix.target == 'aarch64-unknown-linux-gnu' || endsWith(matrix.target, '-apple-darwin')
+        if: runner.os == 'Windows' || endsWith(matrix.target, '-apple-darwin')
         env:
           CHEESE_CRONET_LIB_DIR: ${{ github.workspace }}/bundle
         run: |
@@ -207,6 +197,17 @@ jobs:
           else
             cargo +stable test --locked -p cheese-cronet-sys --features download-binaries --test link --target "$TARGET_TRIPLE" --no-run
           fi
+
+      - name: Check ELF archives for CREL
+        if: runner.os == 'Linux'
+        run: |
+          readelf -W -S bundle/libcronet_static.a | awk '
+            /[[:space:]]\.crel(\.|[[:space:]]|$)/ && !found {
+              print "Unexpected CREL section: " $0
+              found = 1
+            }
+            END { exit found }
+          '
 
       - name: Package the static library and notices
         run: |
@@ -233,9 +234,62 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  linux-link:
+    name: Link with GNU ld (${{ matrix.target }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    env:
+      TARGET_TRIPLE: ${{ matrix.target }}
+      CHEESE_CRONET_LIB_DIR: ${{ github.workspace }}/bundle
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: cronet-${{ matrix.target }}
+
+      - name: Install Rust and select the C toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup target add --toolchain stable "$TARGET_TRIPLE"
+          cc=gcc
+          rustflags='-C link-arg=-fuse-ld=bfd'
+          if [[ "$TARGET_TRIPLE" == *-musl ]]; then
+            sudo apt-get update
+            sudo apt-get install -y musl-tools
+            cc=musl-gcc
+            # Use Rust's musl CRT with plain GCC to preserve static PIE on x86_64.
+            rustflags+=' -C link-self-contained=yes'
+          fi
+          target_env=${TARGET_TRIPLE//-/_}
+          echo "CC_${target_env}=$cc" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_${target_env^^}_LINKER=gcc" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_${target_env^^}_RUSTFLAGS=$rustflags" >> "$GITHUB_ENV"
+
+      - name: Test the packaged Cronet library
+        shell: bash
+        run: |
+          mkdir -p "$CHEESE_CRONET_LIB_DIR"
+          tar -xzf "cheese-cronet-$TARGET_TRIPLE.tar.gz" -C "$CHEESE_CRONET_LIB_DIR"
+          cargo +stable test --locked --workspace --features download-binaries --target "$TARGET_TRIPLE"
+
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, linux-link]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
