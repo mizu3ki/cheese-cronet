@@ -62,21 +62,24 @@ jobs:
         if: github.ref_type == 'tag'
         run: test "$GITHUB_REF_NAME" = "$(cat crates/cheese-cronet-sys/release-tag.txt)"
 
+      - name: Install Rust
+        run: bash .github/scripts/cronet-native.sh install-rust
+
       - name: Identify native build inputs
         id: native
         run: |
           echo "revision=$(git -C third_party/naiveproxy rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "image_version=$ImageVersion" >> "$GITHUB_OUTPUT"
+          dependencies=$(python .github/scripts/cronet-build-deps.py)
+          echo "dependencies=$dependencies" >> "$GITHUB_OUTPUT"
 
       - name: Restore the Cronet static library
+        if: steps.native.outputs.dependencies != ''
         id: cronet-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bundle/
-          key: cronet-bundle-v2-${{ matrix.target }}-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.native.outputs.image_version }}-${{ steps.native.outputs.revision }}-${{ matrix.native_config }}-${{ hashFiles('.github/scripts/cronet-native.sh', format('.github/scripts/cronet-prepare-{0}.sh', runner.os), '.cargo/config.toml', 'Cargo.lock', 'Cargo.toml', 'crates/cheese-cronet-sys/Cargo.toml', 'crates/cheese-cronet-sys/build/**') }}
-
-      - name: Install Rust
-        run: bash .github/scripts/cronet-native.sh install-rust
+          key: cronet-bundle-v3-${{ matrix.target }}-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.native.outputs.image_version }}-${{ steps.native.outputs.revision }}-${{ matrix.native_config }}-${{ steps.native.outputs.dependencies }}-${{ hashFiles('.github/scripts/cronet-native.sh', '.github/scripts/cronet-build-deps.py', format('.github/scripts/cronet-prepare-{0}.sh', runner.os), '.cargo/config.toml', 'crates/cheese-cronet-sys/Cargo.toml', 'crates/cheese-cronet-sys/build/**') }}
 
       - name: Prepare native build tools
         if: steps.cronet-cache.outputs.cache-hit != 'true'
@@ -149,7 +152,7 @@ jobs:
           fi
 
       - name: Save the Cronet static library
-        if: steps.cronet-cache.outputs.cache-hit != 'true'
+        if: steps.native.outputs.dependencies != '' && steps.cronet-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bundle/
