@@ -34,7 +34,7 @@ jobs:
   build:
     needs: targets
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: ${{ (matrix.os == 'mac' || matrix.os == 'ios') && 180 || 120 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
