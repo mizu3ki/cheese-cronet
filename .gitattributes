@@ -1,1 +1,2 @@
 *.patch text eol=lf
+.github/scripts/cronet-*.sh text eol=lf

@@ -20,14 +20,21 @@ jobs:
       - id: matrix
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import hashlib
           import json
           from pathlib import Path
 
           targets = json.loads(Path("crates/cheese-cronet-sys/targets.json").read_text())
-          matrix = [
-              {"target": target, "runner": config["runner"], "os": config["os"]}
-              for target, config in targets.items()
-          ]
+          matrix = []
+          for target, config in targets.items():
+              native_config = {key: value for key, value in config.items() if key != "runner"}
+              encoded_config = json.dumps(native_config, sort_keys=True, separators=(",", ":")).encode()
+              matrix.append({
+                  "target": target,
+                  "runner": config["runner"],
+                  "os": config["os"],
+                  "native_config": hashlib.sha256(encoded_config).hexdigest(),
+              })
           print(f"matrix={json.dumps({'include': matrix}, separators=(',', ':'))}")
           PY
 
@@ -49,7 +56,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out pinned SagerNet NaiveProxy
-        run: git submodule update --init --checkout --depth 1 third_party/naiveproxy
+        run: bash .github/scripts/cronet-native.sh checkout-source
 
       - name: Validate the Release tag
         if: github.ref_type == 'tag'
@@ -66,35 +73,16 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bundle/
-          key: cronet-bundle-v1-${{ matrix.target }}-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.native.outputs.image_version }}-${{ steps.native.outputs.revision }}-${{ hashFiles('.github/workflows/cronet.yml', '.cargo/config.toml', 'Cargo.lock', 'Cargo.toml', 'crates/cheese-cronet-sys/Cargo.toml', 'crates/cheese-cronet-sys/targets.json', 'crates/cheese-cronet-sys/build/**') }}
+          key: cronet-bundle-v2-${{ matrix.target }}-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.native.outputs.image_version }}-${{ steps.native.outputs.revision }}-${{ matrix.native_config }}-${{ hashFiles('.github/scripts/cronet-native.sh', format('.github/scripts/cronet-prepare-{0}.sh', runner.os), '.cargo/config.toml', 'Cargo.lock', 'Cargo.toml', 'crates/cheese-cronet-sys/Cargo.toml', 'crates/cheese-cronet-sys/build/**') }}
 
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --no-self-update
+        run: bash .github/scripts/cronet-native.sh install-rust
 
-      - name: Install Linux build tools
-        if: steps.cronet-cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build zstd pkg-config
-
-      - name: Refresh the Debian sysroot keyring
-        if: steps.cronet-cache.outputs.cache-hit != 'true' && (matrix.os == 'linux' || matrix.os == 'openwrt' || matrix.os == 'android')
-        run: |
-          cd third_party/naiveproxy/src/build/linux/sysroot_scripts
-          rm -f keyring.gpg
-          GPG_TTY=/dev/null ./generate_keyring.sh
-
-      - name: Install macOS Ninja
-        if: steps.cronet-cache.outputs.cache-hit != 'true' && runner.os == 'macOS'
-        run: command -v ninja || brew install ninja
-
-      - name: Install Windows Ninja
-        if: steps.cronet-cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (!(Get-Command ninja -ErrorAction SilentlyContinue)) {
-            choco install ninja -y
-          }
+      - name: Prepare native build tools
+        if: steps.cronet-cache.outputs.cache-hit != 'true'
+        env:
+          TARGET_OS: ${{ matrix.os }}
+        run: bash .github/scripts/cronet-native.sh prepare
 
       - name: Restore pinned Clang and GN
         if: steps.cronet-cache.outputs.cache-hit != 'true'
@@ -115,20 +103,50 @@ jobs:
           version: v0.18.0
           disable_annotations: true
 
+      - name: Configure the Apple object cache
+        if: runner.os == 'macOS' && steps.sccache.outcome == 'success'
+        id: apple-objects
+        env:
+          CACHE_PREFIX: cronet-objects-v1-${{ matrix.target }}-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.native.outputs.image_version }}-${{ steps.native.outputs.revision }}
+        run: |
+          echo "SCCACHE_DIR=$RUNNER_TEMP/cronet-sccache" >> "$GITHUB_ENV"
+          echo "SCCACHE_CACHE_SIZE=256M" >> "$GITHUB_ENV"
+          echo "SCCACHE_DIRECT=off" >> "$GITHUB_ENV"
+          echo "prefix=$CACHE_PREFIX-" >> "$GITHUB_OUTPUT"
+          echo "key=$CACHE_PREFIX-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached Apple objects
+        if: steps.apple-objects.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: ${{ steps.apple-objects.outputs.key }}
+          restore-keys: |
+            ${{ steps.apple-objects.outputs.prefix }}${{ github.run_id }}-
+            ${{ steps.apple-objects.outputs.prefix }}
+
       - name: Build and link the Cronet static library
         if: steps.cronet-cache.outputs.cache-hit != 'true'
+        # Leave time to save compiled Apple objects if this step times out.
+        timeout-minutes: ${{ runner.os == 'macOS' && 165 || 120 }}
         env:
-          CHEESE_CRONET_BUILD_TARGET: ${{ matrix.target }}
-          CHEESE_CRONET_EXPORT_DIR: ${{ github.workspace }}/bundle
           CHEESE_CRONET_SCCACHE: ${{ steps.sccache.outcome == 'success' && '1' || '0' }}
-          SCCACHE_GHA_ENABLED: ${{ steps.sccache.outcome == 'success' && 'on' || 'off' }}
+          SCCACHE_GHA_ENABLED: ${{ runner.os != 'macOS' && steps.sccache.outcome == 'success' && 'on' || 'off' }}
           SCCACHE_BASEDIRS: ${{ github.workspace }}
-        run: cargo +stable check --locked -p cheese-cronet-sys
+        run: bash .github/scripts/cronet-native.sh build
 
       - name: Show sccache statistics
         if: ${{ !cancelled() && steps.sccache.outcome == 'success' }}
+        id: sccache-stats
         continue-on-error: true
-        run: sccache --show-stats
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            sccache --stop-server
+          else
+            sccache --show-stats
+          fi
 
       - name: Save the Cronet static library
         if: steps.cronet-cache.outputs.cache-hit != 'true'
@@ -136,6 +154,15 @@ jobs:
         with:
           path: bundle/
           key: ${{ steps.cronet-cache.outputs.cache-primary-key }}
+
+      - name: Save cached Apple objects
+        if: ${{ !cancelled() && steps.apple-objects.outcome == 'success' && steps.sccache-stats.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: ${{ steps.apple-objects.outputs.key }}
 
       - name: Save pinned Clang and GN
         if: steps.cronet-cache.outputs.cache-hit != 'true' && steps.tools-cache.outputs.cache-hit != 'true'
