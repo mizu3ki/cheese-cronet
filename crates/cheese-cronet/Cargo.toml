@@ -1,6 +1,7 @@
 [package]
 name = "cheese-cronet"
 version = "0.1.0"
+description = "Rust bindings for the Cronet engine and asynchronous streams"
 edition = "2024"
 license.workspace = true
 repository.workspace = true

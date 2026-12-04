@@ -43,3 +43,10 @@ compilation results between source builds.
 Run **Build static Cronet** manually to check and collect CI artifacts. A Git
 tag matching `crates/cheese-cronet-sys/release-tag.txt` publishes the matched
 static libraries and corresponding source to GitHub Releases.
+
+After the GitHub Release is available, the tag workflow tests a fresh
+`download-binaries` build and publishes the workspace crates to crates.io
+using the `CARGO_REGISTRY_TOKEN` Actions secret. For a new crate release,
+update the crate version and any corresponding workspace dependency versions
+before tagging. If publication is interrupted, rerun the failed jobs to
+publish any remaining versions.
