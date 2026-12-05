@@ -7,10 +7,10 @@ import tomllib
 
 
 def main():
-    # Use the same package, default features, and host selection as cronet-native.sh.
+    # Use the same package, feature selection, and host as cronet-native.sh.
     tree = subprocess.check_output(
         [
-            "cargo", "+stable", "tree", "--locked", "-p", "cheese-cronet-sys",
+            "cargo", "+stable", "tree", "--locked", "-p", "cheese-cronet-sys", "--no-default-features",
             "--edges", "normal,build", "--prefix", "depth", "--no-dedupe", "--color", "never",
             "--format", "\t{p}\t{f}",
         ],

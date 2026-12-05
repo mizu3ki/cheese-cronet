@@ -10,13 +10,15 @@
 //! [`Server::serve_h2`]. For HTTP/3, give a bound UDP socket and server TLS
 //! configuration to [`QuicServer::new`], then run [`QuicServer::serve`].
 //!
-//! # Linking
+//! # Cargo features
 //!
-//! Enable the `download-binaries` feature to link the pinned Release's static
-//! Cronet library for the Cargo target. An unpacked matching bundle can be
-//! supplied through `CHEESE_CRONET_LIB_DIR` in that mode. Builds with the
-//! feature disabled use the pinned NaiveProxy source and its build tools.
-//! Windows MSVC consumers set `-C target-feature=+crt-static`.
+//! - `download-binaries` (default) links the pinned release's static Cronet
+//!   library for the Cargo target. Set `CHEESE_CRONET_LIB_DIR` to use a
+//!   matching unpacked bundle without downloading it.
+//!
+//! Disabling default features builds Cronet from the pinned NaiveProxy
+//! submodule in a repository checkout. See the [build guide] for supported
+//! targets, source-build prerequisites, and Windows MSVC linking flags.
 //!
 //! # HTTP/2 client
 //!
@@ -81,6 +83,20 @@
 //!     server.serve_h2(tls, peer).await
 //! }
 //! ```
+//!
+//! # HTTP/3
+//!
+//! Give the client a [`Carrier::Http3`] with a dial callback that returns a
+//! connected UDP socket and its forwarding task in a [`UdpCarrier`]. Cronet
+//! takes ownership of the socket and stops the task when it closes the socket.
+//! The CONNECT authority and credentials work the same way as for HTTP/2.
+//!
+//! Create the server with [`QuicServer::new`] on a Tokio runtime. It configures
+//! the server TLS settings for the `h3` ALPN and uses the same authentication
+//! and routing callbacks as the HTTP/2 server. [`QuicServer::serve`] accepts
+//! a shutdown future.
+//!
+//! [build guide]: https://github.com/mizu3ki/cheese-cronet#link-the-released-library
 
 mod client;
 mod padding;

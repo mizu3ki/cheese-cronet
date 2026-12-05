@@ -21,7 +21,7 @@ jobs:
           echo "CHEESE_CRONET_CACHE_DIR=$RUNNER_TEMP/cronet-download" >> "$GITHUB_ENV"
 
       - name: Test download and linking from the GitHub Release
-        run: cargo +stable test --locked --workspace --features download-binaries
+        run: cargo +stable test --locked --workspace
 
       - name: Authenticate to crates.io
         id: auth
@@ -55,5 +55,5 @@ jobs:
             esac
           done <<< "$manifests"
           if (( ${#packages[@]} )); then
-            cargo +stable publish --registry crates-io --features download-binaries "${packages[@]}"
+            cargo +stable publish --registry crates-io "${packages[@]}"
           fi

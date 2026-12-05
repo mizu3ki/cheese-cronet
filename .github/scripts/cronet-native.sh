@@ -15,7 +15,7 @@ case "${1:-}" in
     build)
         export CHEESE_CRONET_BUILD_TARGET="$TARGET_TRIPLE"
         export CHEESE_CRONET_EXPORT_DIR="$GITHUB_WORKSPACE/bundle"
-        exec cargo +stable check --locked -p cheese-cronet-sys
+        exec cargo +stable check --locked -p cheese-cronet-sys --no-default-features
         ;;
     *)
         echo "Usage: $0 {checkout-source|install-rust|prepare|build}" >&2

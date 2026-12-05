@@ -2,57 +2,94 @@
 
 Rust bindings and NaiveProxy CONNECT support for SagerNet's Cronet.
 
-- `cheese-cronet-sys` exposes the C ABI and links Cronet.
-- `cheese-cronet` owns the Cronet engine, callbacks and async streams.
-- `cheese-naive` exposes authenticated HTTP/2 and HTTP/3 CONNECT. The caller
-  supplies network dialers and inbound routing.
+| Crate | API |
+| --- | --- |
+| [`cheese-naive`](https://docs.rs/cheese-naive) | Authenticated HTTP/2 and HTTP/3 CONNECT client and server. The caller supplies dialers and routing. |
+| [`cheese-cronet`](https://docs.rs/cheese-cronet) | Async Cronet engine and CONNECT streams with Tokio I/O. |
+| [`cheese-cronet-sys`](https://docs.rs/cheese-cronet-sys) | Raw Cronet C ABI and native linking. |
+
+## Use NaiveProxy from Rust
+
+```sh
+cargo add cheese-naive
+```
+
+The client takes a dialer for the proxy socket, a TLS server name for
+certificate verification, and a CONNECT authority for the tunnel destination.
+The server authenticates each request before handing its authority to the
+routing callback. See the [client and server examples](https://docs.rs/cheese-naive).
 
 ## Link the released library
 
-Enable `download-binaries` on the crate you use. The build script selects a
-static library by Cargo's target triple, checks SHA-256 against the pinned
-Release's `SHA256SUMS`, and caches it under the Cargo home directory.
-`CHEESE_CRONET_CACHE_DIR` can override the cache path. Set
-`CHEESE_CRONET_LIB_DIR` to an unpacked matching bundle for local or offline
-builds.
+The default `download-binaries` feature on all three crates selects a static
+library by Cargo's target triple and the native version in `release-tag.txt`.
+The build script checks the archive against the pinned release's `SHA256SUMS`
+and caches the unpacked bundle under the Cargo home directory. The
+[target matrix](https://github.com/mizu3ki/cheese-cronet/blob/master/crates/cheese-cronet-sys/targets.json)
+covers Linux GNU and musl, OpenWrt, Windows MSVC, macOS, iOS, tvOS, and Android.
+Exact triples and bundles are listed in the matrix and in
+[GitHub Releases](https://github.com/mizu3ki/cheese-cronet/releases).
 
-The Windows archives use the static MSVC CRT. Consumers targeting Windows
-MSVC must set `-C target-feature=+crt-static` in their Cargo configuration.
+| Environment variable | Effect |
+| --- | --- |
+| `CHEESE_CRONET_CACHE_DIR` | Overrides the native bundle cache, usually `$CARGO_HOME/cheese-cronet` or `$HOME/.cargo/cheese-cronet`. |
+| `CHEESE_CRONET_LIB_DIR` | Uses a matching unpacked bundle from this directory. Keep `download-binaries` enabled. |
+
+An offline build in this mode needs either a populated native bundle cache or
+`CHEESE_CRONET_LIB_DIR`. Cargo's `--offline` option only controls Cargo's own
+network access.
+
+The Windows libraries use the static MSVC CRT. For Windows MSVC targets, add
+this setting to the consuming project's `.cargo/config.toml`.
+
+```toml
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
+```
 
 ## Build from source
 
-Without `download-binaries`, install the tools expected by the pinned
-NaiveProxy checkout, including Bash, Python 3, Ninja and the platform SDK.
-On Windows, the build uses Bash from Git for Windows. If Bash is installed
-in a different location, set `CHEESE_CRONET_BASH` to its absolute executable path.
-Then run:
+Source builds use a repository checkout with the pinned NaiveProxy submodule.
+Install Bash, Python 3, Ninja, and the target platform SDK. On Windows, the
+build uses Bash from Git for Windows. To select a different Bash executable,
+set `CHEESE_CRONET_BASH` to its absolute path.
 
 ```sh
 git submodule update --init --checkout third_party/naiveproxy
-cargo build --locked
+cargo build --locked --workspace --no-default-features
 ```
 
-This calls NaiveProxy's `get-clang.sh` directly and then builds
-`cronet_static` with GN and Ninja. The source-build prerequisites and native
-build hosts follow the upstream scripts. The release workflow drives the
-target matrix from `crates/cheese-cronet-sys/targets.json`.
+The build calls NaiveProxy's `get-clang.sh` and builds `cronet_static` with GN
+and Ninja. Set `CHEESE_CRONET_SCCACHE=1` with `sccache` on `PATH` to reuse C
+and C++ compilation results.
 
-Set `CHEESE_CRONET_SCCACHE=1` with `sccache` on `PATH` to reuse C and C++
-compilation results between source builds.
+A consuming project can use the initialized checkout as a path dependency.
+
+```toml
+[dependencies]
+cheese-naive = { path = "../cheese-cronet/crates/cheese-naive", default-features = false }
+```
+
+Cargo features are additive. A dependency that enables `download-binaries`
+for the same `cheese-cronet-sys` package selects the released library.
+
+## Test and publish
+
+`cargo test --locked --workspace` uses the released library by default and
+exercises the HTTP/2 and HTTP/3 tunnel tests. To test a locally unpacked
+bundle, set `CHEESE_CRONET_LIB_DIR` before running the command.
 
 Run **Build static Cronet** manually to check and collect CI artifacts. A Git
-tag matching `crates/cheese-cronet-sys/release-tag.txt` publishes the matched
-static libraries and corresponding source to GitHub Releases.
-
-## Publish the Rust crates
+tag matching `crates/cheese-cronet-sys/release-tag.txt` publishes the static
+libraries and corresponding source to GitHub Releases.
 
 Register `mizu3ki/cheese-cronet` and `publish-crates.yml` as a GitHub Trusted
 Publisher in the crates.io settings for each crate. Leave the environment field
 blank to match the publish job.
 
 Update the crate version and any corresponding workspace dependency versions,
-then push a `rust-v*` tag, such as `rust-v0.1.1`. The **Publish Rust crates**
-workflow tests a fresh `download-binaries` build using the GitHub Release
+then push a `rust-v<version>` tag. The **Publish Rust crates**
+workflow tests a fresh build with the default features using the GitHub Release
 pinned in `crates/cheese-cronet-sys/release-tag.txt`. After the tests pass,
 the workflow exchanges its GitHub OIDC identity for a short-lived crates.io
 token and publishes the workspace crates. Keep the pinned release when the

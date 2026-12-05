@@ -1,6 +1,6 @@
 [package]
 name = "cheese-cronet-sys"
-version = "0.1.3"
+version = "0.1.4"
 description = "Rust FFI bindings and native linking for SagerNet's Cronet"
 edition = "2024"
 license.workspace = true
@@ -10,6 +10,8 @@ links = "cheese_cronet"
 build = "build/main.rs"
 
 [features]
+default = ["download-binaries"]
+# Download and verify the static archive for the Cargo target, or use a local bundle.
 download-binaries = ["dep:flate2", "dep:sha2", "dep:tar", "dep:ureq"]
 
 [build-dependencies]

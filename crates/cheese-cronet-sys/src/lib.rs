@@ -4,6 +4,17 @@
 //! [bidirectional stream header]. Use the matching static library for the
 //! Cargo target and keep all native handle and callback lifetimes intact.
 //!
+//! # Cargo features
+//!
+//! - `download-binaries` (default) links the static library from the pinned
+//!   GitHub release for Cargo's target. Set `CHEESE_CRONET_LIB_DIR` to use a
+//!   matching unpacked bundle without downloading it.
+//!
+//! Disabling default features builds the library from the pinned NaiveProxy
+//! submodule in a repository checkout. Windows MSVC requires
+//! `-C target-feature=+crt-static` in either mode. See the [build guide] for
+//! supported targets and build configuration.
+//!
 //! # Safety
 //!
 //! Native handles have a single owner. Keep the engine alive while its streams
@@ -14,6 +25,7 @@
 //!
 //! [Cronet C header]: https://github.com/SagerNet/naiveproxy/blob/467414d80e1158e1a98dbd8b5b315ea860ec30f8/src/components/cronet/native/include/cronet_c.h
 //! [bidirectional stream header]: https://github.com/SagerNet/naiveproxy/blob/467414d80e1158e1a98dbd8b5b315ea860ec30f8/src/components/grpc_support/include/bidirectional_stream_c.h
+//! [build guide]: https://github.com/mizu3ki/cheese-cronet#link-the-released-library
 
 use std::ffi::{c_char, c_int, c_void};
 

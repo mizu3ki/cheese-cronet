@@ -193,9 +193,9 @@ jobs:
           rustup target add --toolchain stable "$TARGET_TRIPLE"
           host=$(rustc +stable -vV | sed -n 's/^host: //p')
           if [[ "$host" == "$TARGET_TRIPLE" ]]; then
-            cargo +stable test --locked --workspace --features download-binaries --target "$TARGET_TRIPLE"
+            cargo +stable test --locked --workspace --target "$TARGET_TRIPLE"
           else
-            cargo +stable test --locked -p cheese-cronet-sys --features download-binaries --test link --target "$TARGET_TRIPLE" --no-run
+            cargo +stable test --locked -p cheese-cronet-sys --test link --target "$TARGET_TRIPLE" --no-run
           fi
 
       - name: Check ELF archives for CREL
@@ -285,7 +285,7 @@ jobs:
         run: |
           mkdir -p "$CHEESE_CRONET_LIB_DIR"
           tar -xzf "cheese-cronet-$TARGET_TRIPLE.tar.gz" -C "$CHEESE_CRONET_LIB_DIR"
-          cargo +stable test --locked --workspace --features download-binaries --target "$TARGET_TRIPLE"
+          cargo +stable test --locked --workspace --target "$TARGET_TRIPLE"
 
   release:
     if: github.ref_type == 'tag'
