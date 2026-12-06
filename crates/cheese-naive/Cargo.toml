@@ -1,6 +1,6 @@
 [package]
 name = "cheese-naive"
-version = "0.1.5"
+version = "0.1.6"
 description = "NaiveProxy clients and servers for authenticated HTTP/2 and HTTP/3 CONNECT"
 edition = "2024"
 license.workspace = true
@@ -15,7 +15,7 @@ download-binaries = ["cheese-cronet/download-binaries"]
 [dependencies]
 base64 = "0.22"
 bytes = "1"
-cheese-cronet = { path = "../cheese-cronet", version = "0.1.5", default-features = false }
+cheese-cronet = { path = "../cheese-cronet", version = "0.1.6", default-features = false }
 fastrand = "2"
 h3 = "0.0.8"
 h3-quinn = "0.0.10"

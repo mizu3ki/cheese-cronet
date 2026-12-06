@@ -1,6 +1,6 @@
 [package]
 name = "cheese-cronet-sys"
-version = "0.1.5"
+version = "0.1.6"
 description = "Rust FFI bindings and native linking for SagerNet's Cronet"
 edition = "2024"
 license.workspace = true
