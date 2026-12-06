@@ -1,0 +1,473 @@
+--- a/src/components/cronet/native/engine.cc
++++ b/src/components/cronet/native/engine.cc
+@@ -29,6 +29,10 @@
+ #include "net/base/hash_value.h"
+ #include "net/base/proxy_delegate.h"
+ #include "net/cert/cert_verify_proc.h"
++// Cheese fork: explicit QUIC TLS options for the dedicated Hysteria engine.
++#include "net/quic/cheese_hysteria_tls.h"
++#include "third_party/boringssl/src/include/openssl/pem.h"
++#include "third_party/boringssl/src/include/openssl/x509.h"
+ #include "net/cert/cert_verify_proc_builtin.h"
+ #include "net/cert/crl_set.h"
+ #include "net/cert/ct_policy_enforcer.h"
+@@ -304,6 +308,7 @@
+   context_config_builder.mock_cert_verifier = std::move(mock_cert_verifier_);
+   std::unique_ptr<URLRequestContextConfig> config =
+       context_config_builder.Build();
++  config->cheese_hysteria_tls = std::move(cheese_hysteria_tls_);
+
+   // Set custom dialer if provided.
+   if (dialer_) {
+@@ -528,6 +533,12 @@
+   mock_cert_verifier_ = std::move(mock_cert_verifier);
+ }
+
++void Cronet_EngineImpl::SetCheeseHysteriaTls(
++    std::shared_ptr<const net::CheeseHysteriaTls> tls) {
++  CHECK(!context_);
++  cheese_hysteria_tls_ = std::move(tls);
++}
++
+ void Cronet_EngineImpl::SetDialer(
+     intptr_t (*dialer)(void*, const char*, uint16_t),
+     void* context) {
+@@ -589,6 +600,47 @@
+   engine_impl->SetMockCertVerifierForTesting(std::move(cert_verifier));
+ }
+
++// Cheese fork: copy caller-provided TLS configuration before engine startup.
++extern "C" CRONET_EXPORT bool CheeseHysteria_SetTls(
++    Cronet_EnginePtr engine,
++    const uint8_t* ech, size_t ech_size,
++    const uint16_t* groups, size_t group_count,
++    const uint16_t* ciphers, size_t cipher_count,
++    const char* certificate, const char* private_key,
++    net::CheeseHysteriaVerify verify, void* context, bool disable_sni) {
++  auto tls = std::make_shared<net::CheeseHysteriaTls>();
++  if (ech_size) {
++    tls->ech.assign(reinterpret_cast<const char*>(ech), ech_size);
++  }
++  if (group_count) tls->groups.assign(groups, groups + group_count);
++  if (cipher_count) tls->ciphers.assign(ciphers, ciphers + cipher_count);
++  if (certificate || private_key) {
++    if (!certificate || !private_key) return false;
++    tls->certificates = net::X509Certificate::CreateCertificateListFromBytes(
++        base::as_byte_span(std::string_view(certificate)),
++        net::X509Certificate::FORMAT_PEM_CERT_SEQUENCE);
++    if (tls->certificates.empty()) return false;
++    bssl::UniquePtr<BIO> bio(BIO_new_mem_buf(private_key, -1));
++    if (!bio) return false;
++    tls->private_key.reset(PEM_read_bio_PrivateKey(
++        bio.get(), nullptr, [](char*, int, int, void*) { return 0; }, nullptr));
++    const auto leaf = tls->certificates.front()->cert_span();
++    const uint8_t* der = leaf.data();
++    bssl::UniquePtr<X509> cert(d2i_X509(nullptr, &der, leaf.size()));
++    const EVP_PKEY* public_key = cert ? X509_get0_pubkey(cert.get()) : nullptr;
++    if (!public_key || !tls->private_key ||
++        EVP_PKEY_cmp(public_key, tls->private_key.get()) != 1) {
++      return false;
++    }
++  }
++  tls->verify = verify;
++  tls->context = context;
++  tls->disable_sni = disable_sni;
++  static_cast<cronet::Cronet_EngineImpl*>(engine)->SetCheeseHysteriaTls(
++      std::move(tls));
++  return true;
++}
++
+ CRONET_EXPORT stream_engine* Cronet_Engine_GetStreamEngine(
+     Cronet_EnginePtr engine) {
+   cronet::Cronet_EngineImpl* engine_impl =
+--- a/src/components/cronet/native/engine.h
++++ b/src/components/cronet/native/engine.h
+@@ -21,6 +21,7 @@
+ extern "C" typedef struct stream_engine stream_engine;
+
+ namespace net {
++struct CheeseHysteriaTls;
+ class CertVerifier;
+ }
+
+@@ -55,6 +56,9 @@
+   // Check |result| and aborts if result is not SUCCESS and enableCheckResult
+   // is true.
+   Cronet_RESULT CheckResult(Cronet_RESULT result);
++
++  // Cheese fork: takes ownership of a dedicated Hysteria 2 TLS policy.
++  void SetCheeseHysteriaTls(std::shared_ptr<const net::CheeseHysteriaTls> tls);
+
+   // Set Mock CertVerifier for testing. Must be called before StartWithParams.
+   void SetMockCertVerifierForTesting(
+@@ -107,6 +111,7 @@
+   base::Lock lock_;
+   // Cronet URLRequest context used for all network operations.
+   std::unique_ptr<CronetContext> context_;
++  std::shared_ptr<const net::CheeseHysteriaTls> cheese_hysteria_tls_;
+   // Signaled when |context_| initialization is done.
+   base::WaitableEvent init_completed_;
+
+--- a/src/components/cronet/url_request_context_config.cc
++++ b/src/components/cronet/url_request_context_config.cc
+@@ -1079,6 +1079,7 @@
+                                        quic_context->params(), bound_network);
+
+   context_builder->set_http_network_session_params(session_params);
++  quic_context->params()->cheese_hysteria_tls = cheese_hysteria_tls;
+   context_builder->set_quic_context(std::move(quic_context));
+
+   if (proxy_options.has_value()) {
+--- a/src/components/cronet/url_request_context_config.h
++++ b/src/components/cronet/url_request_context_config.h
+@@ -24,6 +24,7 @@
+ #include "url/origin.h"
+
+ namespace net {
++struct CheeseHysteriaTls;
+ class CertVerifier;
+ struct HttpNetworkSessionParams;
+ struct QuicParams;
+@@ -141,6 +142,9 @@
+
+   // Enable public key pinning bypass for local trust anchors.
+   const bool bypass_public_key_pinning_for_local_trust_anchors;
++
++  // Cheese fork: advanced TLS policy for the Hysteria 2 QUIC context.
++  std::shared_ptr<const net::CheeseHysteriaTls> cheese_hysteria_tls;
+
+   // App-provided list of servers that support QUIC.
+   std::vector<std::unique_ptr<QuicHint>> quic_hints;
+--- a/src/net/quic/quic_context.h
++++ b/src/net/quic/quic_context.h
+@@ -16,6 +16,8 @@
+ #include "url/scheme_host_port.h"
+
+ namespace net {
++
++struct CheeseHysteriaTls;
+
+ // Default QUIC supported versions used in absence of any external
+ // configuration.
+@@ -109,6 +111,9 @@
+   QuicParams();
+   QuicParams(const QuicParams& other);
+   ~QuicParams();
++
++  // Cheese fork: optional TLS policy for a dedicated Hysteria 2 engine.
++  std::shared_ptr<const CheeseHysteriaTls> cheese_hysteria_tls;
+
+   // QUIC runtime configuration options.
+
+--- a/src/net/quic/quic_session_pool.h
++++ b/src/net/quic/quic_session_pool.h
+@@ -516,6 +516,11 @@
+   }
+
+   bool allow_server_migration() const { return params_.allow_server_migration; }
++
++  // Cheese fork: session TLS settings belong to the engine's QUIC pool.
++  const CheeseHysteriaTls* cheese_hysteria_tls() const {
++    return params_.cheese_hysteria_tls.get();
++  }
+
+   // Cheese fork: the session drops its QuicConfig after negotiation.
+   bool HasCheeseHysteriaOption(quic::QuicTag option) const {
+--- a/src/net/quic/quic_session_pool.cc
++++ b/src/net/quic/quic_session_pool.cc
+@@ -58,6 +58,7 @@
+ #include "net/nqe/network_quality_estimator.h"
+ #include "net/quic/address_utils.h"
+ #include "net/quic/crypto/proof_verifier_chromium.h"
++#include "net/quic/cheese_hysteria_tls.h"
+ #include "net/quic/properties_based_quic_server_info.h"
+ #include "net/quic/quic_chromium_alarm_factory.h"
+ #include "net/quic/quic_chromium_client_session.h"
+@@ -2795,7 +2796,7 @@
+           std::make_unique<ProofVerifierChromium>(
+               cert_verifier_, transport_security_state_, sct_auditing_delegate_,
+               std::move(hostnames_to_allow_unknown_roots),
+-              key.network_anonymization_key),
++              key.network_anonymization_key, params_.cheese_hysteria_tls),
+           std::make_unique<quic::QuicClientSessionCache>(
+               kDefaultQuicSessionCacheSize),
+           kDefaultQuicSessionCacheSize, this);
+@@ -2809,6 +2810,10 @@
+   crypto_config->set_alps_use_new_codepoint(params_.use_new_alps_codepoint);
+
+   ConfigureQuicCryptoClientConfig(*crypto_config);
++  // Cheese fork: explicit groups also replace the default key shares.
++  if (const auto* tls = cheese_hysteria_tls(); tls && !tls->groups.empty()) {
++    crypto_config->set_client_key_shares({});
++  }
+
+   if (!prefer_aes_gcm_recorded_) {
+     bool prefer_aes_gcm =
+--- a/src/net/quic/quic_chromium_client_session.cc
++++ b/src/net/quic/quic_chromium_client_session.cc
+@@ -58,6 +58,7 @@
+ #include "net/cert/internal/trust_store_chrome.h"
+ #endif
+ #include "net/quic/address_utils.h"
++#include "net/quic/cheese_hysteria_tls.h"
+ #include "net/quic/crypto/proof_verifier_chromium.h"
+ #include "net/quic/quic_chromium_connection_helper.h"
+ #include "net/quic/quic_chromium_packet_writer.h"
+@@ -1597,6 +1598,28 @@
+       break;
+   }
+
++  // Cheese fork: install explicit TLS 1.3 ciphers and the client identity.
++  if (const auto* tls = session_pool_->cheese_hysteria_tls()) {
++    SSL* ssl = crypto_stream_->GetSsl();
++    if (!ssl || (!tls->groups.empty() &&
++                 !SSL_set1_group_ids(ssl, tls->groups.data(), tls->groups.size()))) {
++      return ERR_QUIC_HANDSHAKE_FAILED;
++    }
++    if (!tls->ciphers.empty() &&
++        !CheeseHysteria_SetTls13Ciphers(ssl, tls->ciphers.data(), tls->ciphers.size())) {
++      return ERR_QUIC_HANDSHAKE_FAILED;
++    }
++    if (tls->private_key) {
++      std::vector<CRYPTO_BUFFER*> chain;
++      for (const auto& certificate : tls->certificates) {
++        chain.push_back(certificate->cert_buffer());
++      }
++      if (!SSL_set_chain_and_key(ssl, chain.data(), chain.size(),
++                                 tls->private_key.get(), nullptr)) {
++        return ERR_QUIC_HANDSHAKE_FAILED;
++      }
++    }
++  }
+   if (!crypto_stream_->CryptoConnect()) {
+     return ERR_QUIC_HANDSHAKE_FAILED;
+   }
+@@ -1791,6 +1814,19 @@
+   if (ssl_context_config.ShouldAdvertiseTrustAnchorIDs()) {
+     config.trust_anchor_ids =
+         base::as_string_view(ssl_context_config.SelectAllTrustAnchorIDs());
++  }
++
++  // Cheese fork: explicit ECH has priority over the resolver's HTTPS records.
++  if (session_pool_) {
++    if (const auto* tls = session_pool_->cheese_hysteria_tls()) {
++      config.cheese_disable_sni = tls->disable_sni;
++      if (!tls->ech.empty()) {
++        config.ech_config_list = tls->ech;
++        config.ech_grease_enabled = true;
++        config.reject_unusable_ech_config = true;
++        config.cheese_require_ech = true;
++      }
++    }
+   }
+
+   config.server_padding_to_request = ssl_context_config.RequestServerPadding();
+--- a/src/net/quic/crypto/proof_verifier_chromium.h
++++ b/src/net/quic/crypto/proof_verifier_chromium.h
+@@ -21,6 +21,8 @@
+ #include "net/third_party/quiche/src/quiche/quic/core/crypto/proof_verifier.h"
+
+ namespace net {
++
++struct CheeseHysteriaTls;
+
+ class CertVerifier;
+ class SCTAuditingDelegate;
+@@ -73,7 +75,8 @@
+       TransportSecurityState* transport_security_state,
+       SCTAuditingDelegate* sct_auditing_delegate,
+       std::set<std::string> hostnames_to_allow_unknown_roots,
+-      const NetworkAnonymizationKey& network_anonymization_key);
++      const NetworkAnonymizationKey& network_anonymization_key,
++      std::shared_ptr<const CheeseHysteriaTls> cheese_hysteria_tls = nullptr);
+
+   ProofVerifierChromium(const ProofVerifierChromium&) = delete;
+   ProofVerifierChromium& operator=(const ProofVerifierChromium&) = delete;
+@@ -109,6 +112,8 @@
+
+  private:
+   class Job;
++  // Cheese fork: optional verifier with the owning Hysteria engine's TLS policy.
++  const std::shared_ptr<const CheeseHysteriaTls> cheese_hysteria_tls_;
+
+   void OnJobComplete(Job* job);
+
+--- a/src/net/quic/crypto/proof_verifier_chromium.cc
++++ b/src/net/quic/crypto/proof_verifier_chromium.cc
+@@ -4,6 +4,8 @@
+
+
+ #include "net/quic/crypto/proof_verifier_chromium.h"
++
++#include "net/quic/cheese_hysteria_tls.h"
+
+ #include <string_view>
+ #include <utility>
+@@ -370,6 +372,24 @@
+ int ProofVerifierChromium::Job::DoVerifyCert(int result) {
+   next_state_ = STATE_VERIFY_CERT_COMPLETE;
+
++  // Cheese fork: apply the same explicit verification policy as Cheese's
++  // regular Hysteria client. BoringSSL verifies CertificateVerify separately.
++  const auto& tls = proof_verifier_->cheese_hysteria_tls_;
++  if (tls && tls->verify) {
++    std::vector<CheeseHysteriaBytes> chain;
++    for (const auto& certificate : cert_->cert_buffers()) {
++      chain.push_back({CRYPTO_BUFFER_data(certificate.get()),
++                       CRYPTO_BUFFER_len(certificate.get())});
++    }
++    auto& result = verify_details_->cert_verify_result;
++    result.verified_cert = cert_;
++    if (tls->verify(tls->context, hostname_.c_str(), chain.data(), chain.size())) {
++      return OK;
++    }
++    result.cert_status = CERT_STATUS_INVALID;
++    return ERR_CERT_INVALID;
++  }
++
+   return verifier_->Verify(
+       CertVerifier::RequestParams(cert_, hostname_, cert_verify_flags_,
+                                   ocsp_response_, cert_sct_),
+@@ -500,8 +520,10 @@
+     TransportSecurityState* transport_security_state,
+     SCTAuditingDelegate* sct_auditing_delegate,
+     std::set<std::string> hostnames_to_allow_unknown_roots,
+-    const NetworkAnonymizationKey& network_anonymization_key)
+-    : cert_verifier_(cert_verifier),
++    const NetworkAnonymizationKey& network_anonymization_key,
++    std::shared_ptr<const CheeseHysteriaTls> cheese_hysteria_tls)
++    : cheese_hysteria_tls_(std::move(cheese_hysteria_tls)),
++      cert_verifier_(cert_verifier),
+       transport_security_state_(transport_security_state),
+       sct_auditing_delegate_(sct_auditing_delegate),
+       hostnames_to_allow_unknown_roots_(hostnames_to_allow_unknown_roots),
+--- a/src/net/third_party/quiche/src/quiche/quic/core/quic_types.h
++++ b/src/net/third_party/quiche/src/quiche/quic/core/quic_types.h
+@@ -899,6 +899,9 @@
+   // As a client, the ECHConfigList to use with ECH. If empty, ECH is not
+   // offered.
+   std::string ech_config_list;
++  // Cheese fork: the verification name is independent of the wire SNI.
++  bool cheese_disable_sni = false;
++  bool cheese_require_ech = false;
+   // As a client, whether ECH GREASE is enabled. If `ech_config_list` is
+   // not empty, this value does nothing.
+   bool ech_grease_enabled = false;
+--- a/src/net/third_party/quiche/src/quiche/quic/core/tls_client_handshaker.cc
++++ b/src/net/third_party/quiche/src/quiche/quic/core/tls_client_handshaker.cc
+@@ -128,7 +128,8 @@
+                             ? "sending it anyway for test."
+                             : "not sending as SNI.");
+   }
+-  if (!server_id_.host().empty() &&
++  if (!tls_connection_.ssl_config().cheese_disable_sni &&
++      !server_id_.host().empty() &&
+       (QuicHostnameUtils::IsValidSNI(server_id_.host()) ||
+        allow_invalid_sni_for_test) &&
+       SSL_set_tlsext_host_name(ssl(), server_id_.host().c_str()) != 1) {
+@@ -169,6 +170,10 @@
+         ssl(), tls_connection_.ssl_config().reject_unusable_ech_config);
+   }
+ #endif
++  // Cheese fork: an explicitly requested ECH connection cannot fall back.
++  if (tls_connection_.ssl_config().cheese_require_ech) {
++    SSL_set_reject_unusable_ech_config(ssl(), true);
++  }
+   if (!tls_connection_.ssl_config().ech_config_list.empty() &&
+       !SSL_set1_ech_config_list(
+           ssl(),
+@@ -579,6 +584,12 @@
+     const std::vector<absl::string_view>& certs, std::string* error_details,
+     std::unique_ptr<ProofVerifyDetails>* details, uint8_t* out_alert,
+     std::unique_ptr<ProofVerifierCallback> callback) {
++  // Cheese fork: require acceptance before consulting a custom verifier.
++  if (tls_connection_.ssl_config().cheese_require_ech && !SSL_ech_accepted(ssl())) {
++    *out_alert = SSL_AD_ECH_REQUIRED;
++    *error_details = "Hysteria ECH was not accepted";
++    return QUIC_FAILURE;
++  }
+   matched_trust_anchor_id_ = SSL_peer_matched_trust_anchor(ssl());
+
+   const uint8_t* ocsp_response_raw;
+@@ -604,6 +615,10 @@
+ }
+
+ void TlsClientHandshaker::FinishHandshake() {
++  if (tls_connection_.ssl_config().cheese_require_ech && !SSL_ech_accepted(ssl())) {
++    CloseConnection(QUIC_HANDSHAKE_FAILED, "Hysteria ECH was not accepted");
++    return;
++  }
+   FillNegotiatedParams();
+
+   QUICHE_CHECK(!SSL_in_early_data(ssl()));
+--- a/src/third_party/boringssl/src/ssl/ssl_lib.cc
++++ b/src/third_party/boringssl/src/ssl/ssl_lib.cc
+@@ -354,6 +354,23 @@
+ BSSL_NAMESPACE_END
+
+ using namespace bssl;
++
++// Cheese fork: configure the QUIC client's TLS 1.3 suites per connection.
++extern "C" int CheeseHysteria_SetTls13Ciphers(
++    SSL* ssl, const uint16_t* ids, size_t count) {
++  auto* ssl_impl = FromOpaque(ssl);
++  if (!ssl_impl->config || count == 0 || count > 3) return 0;
++  bool groups[3] = {};
++  for (size_t index = 0; index < count; ++index) {
++    if (ids[index] != SSL_CIPHER_AES_128_GCM_SHA256 &&
++        ids[index] != SSL_CIPHER_AES_256_GCM_SHA384 &&
++        ids[index] != SSL_CIPHER_CHACHA20_POLY1305_SHA256) {
++      return 0;
++    }
++  }
++  return ssl_impl->config->tls13_cipher_list.Init(Span(ids, count),
++                                                  Span(groups, count));
++}
+
+ int SSL_library_init() { return 1; }
+
+diff --git a/src/net/quic/cheese_hysteria_tls.h b/src/net/quic/cheese_hysteria_tls.h
+new file mode 100644
+--- /dev/null
++++ b/src/net/quic/cheese_hysteria_tls.h
+@@ -0,0 +1,40 @@
++// Cheese fork: TLS policy owned by one Hysteria 2 Cronet engine.
++#ifndef NET_QUIC_CHEESE_HYSTERIA_TLS_H_
++#define NET_QUIC_CHEESE_HYSTERIA_TLS_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <string>
++#include <vector>
++
++#include "net/cert/x509_certificate.h"
++#include "third_party/boringssl/src/include/openssl/evp.h"
++
++namespace net {
++
++struct CheeseHysteriaBytes {
++  const uint8_t* data;
++  size_t size;
++};
++
++using CheeseHysteriaVerify = bool (*)(void*, const char*,
++                                    const CheeseHysteriaBytes*, size_t);
++
++struct CheeseHysteriaTls {
++  std::string ech;
++  std::vector<uint16_t> groups;
++  std::vector<uint16_t> ciphers;
++  CertificateList certificates;
++  bssl::UniquePtr<EVP_PKEY> private_key;
++  CheeseHysteriaVerify verify = nullptr;
++  void* context = nullptr;
++  bool disable_sni = false;
++};
++
++}  // namespace net
++
++// Cheese fork: BoringSSL keeps the TLS 1.3 list separate from SSL_set_cipher_list.
++extern "C" int CheeseHysteria_SetTls13Ciphers(SSL*, const uint16_t*, size_t);
++
++#endif  // NET_QUIC_CHEESE_HYSTERIA_TLS_H_

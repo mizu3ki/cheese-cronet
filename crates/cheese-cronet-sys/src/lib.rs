@@ -88,9 +88,44 @@ pub type UdpDialCallback =
 /// Reports the close of a UDP socket associated with a nonzero ID.
 pub type UdpCloseCallback = unsafe extern "C" fn(u64);
 
+/// Borrowed DER certificate bytes supplied to a Hysteria 2 verifier.
+#[repr(C)]
+pub struct HysteriaCertificate {
+    pub data: *const u8,
+    pub size: usize,
+}
+
+/// Verifies a server certificate chain in leaf-first order against a DNS name or IP address.
+/// The NUL-terminated name, chain array, and DER bytes are valid only during the call.
+pub type HysteriaVerifyCallback =
+    unsafe extern "C" fn(*mut c_void, *const c_char, *const HysteriaCertificate, usize) -> bool;
+
 unsafe extern "C" {
     /// Creates an engine owned by the caller.
     pub fn Cronet_Engine_Create() -> *mut Engine;
+
+    /// Configures TLS for a dedicated Hysteria 2 engine before it starts.
+    ///
+    /// # Safety
+    ///
+    /// Pass a live unstarted engine. Each array must be valid for its supplied length.
+    /// Pass both PEM pointers as NUL-terminated strings or both as null. Cronet copies
+    /// these inputs during the call. If a verifier is supplied, keep its context valid
+    /// through engine shutdown and return without unwinding.
+    pub fn CheeseHysteria_SetTls(
+        engine: *mut Engine,
+        ech: *const u8,
+        ech_size: usize,
+        groups: *const u16,
+        group_count: usize,
+        ciphers: *const u16,
+        cipher_count: usize,
+        certificate: *const c_char,
+        private_key: *const c_char,
+        verify: Option<HysteriaVerifyCallback>,
+        context: *mut c_void,
+        disable_sni: bool,
+    ) -> bool;
 
     /// Releases an engine.
     ///

@@ -103,11 +103,13 @@ pub(super) fn bundle(
     // Downstream ELF linkers must be able to read the exported objects.
     with_source_patch(checkout, "build/no-crel.patch", || {
         with_source_patch(checkout, "build/hysteria2.patch", || {
-            if let Some(patch) = patch {
-                with_source_patch(checkout, patch, build)
-            } else {
-                build()
-            }
+            with_source_patch(checkout, "build/hysteria2-tls.patch", || {
+                if let Some(patch) = patch {
+                    with_source_patch(checkout, patch, build)
+                } else {
+                    build()
+                }
+            })
         })
     })?;
     let native_dir = work.join("obj/components/cronet");
