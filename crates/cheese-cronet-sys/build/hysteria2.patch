@@ -1,0 +1,538 @@
+--- a/src/net/quic/quic_chromium_client_session.h
++++ b/src/net/quic/quic_chromium_client_session.h
+@@ -787,6 +787,16 @@
+
+   // quic::QuicSession methods:
+   QuicChromiumClientStream* CreateOutgoingBidirectionalStream() override;
++  // Cheese fork: raw Hysteria 2 operations on the authenticated session.
++  bool CheeseHysteriaMode() const;
++  void CheeseHysteriaBind(quiche::HttpHeaderBlock& headers);
++  void CheeseHysteriaClosed();
++  void CheeseHysteriaOpenPending();
++  int CheeseHysteriaQueueDatagram(quiche::QuicheMemSlice payload);
++  QuicChromiumClientStream* CheeseHysteriaOpenStream();
++  void OnDatagramReceived(absl::string_view datagram) override;
++  quic::HttpDatagramSupport LocalHttpDatagramSupport() override;
++
+   const quic::QuicCryptoClientStream* GetCryptoStream() const override;
+   quic::QuicCryptoClientStream* GetMutableCryptoStream() override;
+   void SetDefaultEncryptionLevel(quic::EncryptionLevel level) override;
+--- a/src/net/quic/quic_chromium_client_session.cc
++++ b/src/net/quic/quic_chromium_client_session.cc
+@@ -54,6 +54,9 @@
+ #include "net/log/net_log_source_type.h"
+ #include "net/log/net_log_values.h"
+ #include "net/net_buildflags.h"
++#if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
++#include "net/cert/internal/trust_store_chrome.h"
++#endif
+ #include "net/quic/address_utils.h"
+ #include "net/quic/crypto/proof_verifier_chromium.h"
+ #include "net/quic/quic_chromium_connection_helper.h"
+@@ -1125,6 +1128,10 @@
+       session_creation_initiator_(session_creation_initiator),
+       quic_connection_reuse_details_(quic_connection_reuse_details) {
+   default_network_ = default_network;
++  // Cheese fork: append Chrome's NOIP after the default ORIG option.
++  if (CheeseHysteriaMode()) {
++    this->config()->AddConnectionOptionsToSend({quic::kNOIP});
++  }
+   auto* socket_raw = socket.get();
+   packet_readers_.push_back(std::make_unique<QuicChromiumPacketReader>(
+       std::move(socket), clock, this, yield_after_packets, yield_after_duration,
+@@ -1727,6 +1734,8 @@
+
+ void QuicChromiumClientSession::OnCanCreateNewOutgoingStream(
+     bool unidirectional) {
++  // Cheese fork: serve raw Hysteria streams when MAX_STREAMS adds credit.
++  if (!unidirectional && CheeseHysteriaMode()) CheeseHysteriaOpenPending();
+   while (CanOpenNextOutgoingBidirectionalStream() &&
+          !stream_requests_.empty() &&
+          crypto_stream_->encryption_established() && !goaway_received() &&
+@@ -1785,6 +1794,15 @@
+   }
+
+   config.server_padding_to_request = ssl_context_config.RequestServerPadding();
++  // Cheese fork: advertise the Chrome 154 values on the dedicated outbound.
++  if (CheeseHysteriaMode()) {
++#if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
++    const auto ids = x509_util::EncodeTlsRequestedTrustAnchorIDList(
++        TrustStoreChrome::GetTrustAnchorIDsFromCompiledInRootStore());
++    config.trust_anchor_ids = base::as_string_view(ids);
++#endif
++    config.server_padding_to_request = 0;
++  }
+
+   return config;
+ }
+@@ -1991,6 +2009,8 @@
+     const quic::QuicConnectionCloseFrame& frame,
+     quic::ConnectionCloseSource source) {
+   DCHECK(!connection()->connected());
++  // Cheese fork: notify pending Hysteria operations.
++  CheeseHysteriaClosed();
+   logger_->OnConnectionClosed(frame, source);
+   source_ = source;
+
+@@ -4428,3 +4448,5 @@
+ #endif  // BUILDFLAG(ENABLE_WEBSOCKETS)
+
+ }  // namespace net
++
++#include "net/quic/cheese_hysteria.inc"
+--- a/src/net/quic/quic_chromium_client_stream.cc
++++ b/src/net/quic/quic_chromium_client_stream.cc
+@@ -700,6 +700,9 @@
+     bool fin,
+     quiche::QuicheReferenceCountedPointer<quic::QuicAckListenerInterface>
+         ack_listener) {
++  // Cheese fork: bind the auth request before sending its headers.
++  static_cast<QuicChromiumClientSession*>(session())->CheeseHysteriaBind(
++      header_block);
+   if (!session()->OneRttKeysAvailable()) {
+     auto entry = header_block.find(":method");
+     CHECK(entry != header_block.end());
+--- a/src/net/quic/quic_session_pool.h
++++ b/src/net/quic/quic_session_pool.h
+@@ -516,6 +516,11 @@
+   }
+
+   bool allow_server_migration() const { return params_.allow_server_migration; }
++
++  // Cheese fork: the session drops its QuicConfig after negotiation.
++  bool HasCheeseHysteriaOption(quic::QuicTag option) const {
++    return quic::ContainsQuicTag(params_.client_connection_options, option);
++  }
+
+   // Returns true is gQUIC 0-RTT is disabled from quic_context.
+   bool gquic_zero_rtt_disabled() const {
+diff --git a/src/net/quic/cheese_hysteria.inc b/src/net/quic/cheese_hysteria.inc
+new file mode 100644
+--- /dev/null
++++ b/src/net/quic/cheese_hysteria.inc
+@@ -0,0 +1,347 @@
++// Cheese fork: Hysteria 2 takes ownership of application streams and QUIC
++// datagrams after an HTTP/3 auth request. This ABI only runs QUIC work on the
++// Cronet network sequence.
++#include <algorithm>
++#include <atomic>
++#include <cstring>
++#include <deque>
++#include <memory>
++#include <utility>
++
++#include "base/no_destructor.h"
++#include <map>
++#include <mutex>
++#include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
++
++namespace net {
++namespace {
++
++using Done = void (*)(void*, int, const char*, size_t);
++using Released = void (*)(void*);
++using Opened = void (*)(void*, void*);
++using Datagram = void (*)(void*, const char*, size_t);
++using Closed = void (*)(void*);
++
++struct HyStreamHandle;
++using Cancelled = bool (*)(void*);
++
++struct HyOpenOperation {
++  HyOpenOperation(void* user, Opened done, Cancelled cancelled)
++      : user(user), done(done), cancelled(cancelled) {}
++  ~HyOpenOperation() { if (done) done(user, nullptr); }
++  void Complete(HyStreamHandle* stream) {
++    auto callback = std::exchange(done, nullptr);
++    callback(user, stream);
++  }
++  void* const user;
++  Opened done;
++  const Cancelled cancelled;
++};
++
++struct HySession {
++  HySession(uint64_t key, void* user, Datagram datagram, Closed closed,
++            Released released)
++      : key(key), user(user), datagram(datagram), closed(closed),
++        released(released) {}
++  ~HySession() { released(user); }
++
++  // Protects publication of the task runner. The weak connection is accessed
++  // only on the sequence associated with that runner.
++  std::mutex mutex;
++  scoped_refptr<base::SingleThreadTaskRunner> runner;
++  base::WeakPtr<QuicChromiumClientSession> connection;
++  std::atomic<size_t> max_datagram{0};
++  std::deque<std::unique_ptr<HyOpenOperation>> opens;
++  const uint64_t key;
++  void* const user;
++  const Datagram datagram;
++  const Closed closed;
++  const Released released;
++};
++
++using HyHandle = std::shared_ptr<HySession>;
++
++struct HyRegistry {
++  std::mutex mutex;
++  std::map<uint64_t, std::weak_ptr<HySession>> pending;
++  std::map<QuicChromiumClientSession*, std::weak_ptr<HySession>> active;
++  uint64_t next = 1;
++};
++
++HyRegistry& HySessions() {
++  static base::NoDestructor<HyRegistry> registry;
++  return *registry;
++}
++
++HyHandle HyFind(QuicChromiumClientSession* connection, bool remove = false) {
++  auto& registry = HySessions();
++  std::lock_guard lock(registry.mutex);
++  auto it = registry.active.find(connection);
++  if (it == registry.active.end()) return {};
++  auto session = it->second.lock();
++  if (remove || !session) registry.active.erase(it);
++  return session;
++}
++
++void HyPost(const HyHandle& session, base::OnceClosure callback) {
++  scoped_refptr<base::SingleThreadTaskRunner> runner;
++  {
++    std::lock_guard lock(session->mutex);
++    runner = session->runner;
++  }
++  if (runner) runner->PostTask(FROM_HERE, std::move(callback));
++}
++
++// A pending operation owns one callback until it completes or is discarded.
++struct HyOperation {
++  HyOperation(void* user, Done done) : user(user), done(done) {}
++  ~HyOperation() { if (done) done(user, ERR_CONNECTION_CLOSED, nullptr, 0); }
++  void Complete(int status, const char* bytes = nullptr, size_t size = 0) {
++    auto callback = std::exchange(done, nullptr);
++    callback(user, status, bytes, size);
++  }
++  void* const user;
++  Done done;
++};
++
++class HyStream : public QuicChromiumClientStream {
++ public:
++  using QuicChromiumClientStream::QuicChromiumClientStream;
++  base::WeakPtr<HyStream> GetWeak() { return weak_.GetWeakPtr(); }
++
++  void Read(size_t limit, std::unique_ptr<HyOperation> op) {
++    if (read_ || read_side_closed()) {
++      op->Complete(read_side_closed() && stream_error() == quic::QUIC_STREAM_NO_ERROR
++                     ? OK : ERR_CONNECTION_CLOSED);
++      return;
++    }
++    limit_ = limit;
++    read_ = std::move(op);
++    OnDataAvailable();
++  }
++
++  void Write(std::string_view data, bool fin, std::unique_ptr<HyOperation> op) {
++    if (write_ || write_side_closed()) return;
++    WriteOrBufferData(data, fin, nullptr);
++    if (HasBufferedData()) {
++      write_ = std::move(op);
++    } else {
++      op->Complete(OK);
++    }
++  }
++
++  void OnDataAvailable() override {
++    if (!read_) return;
++    iovec region;
++    if (sequencer()->GetReadableRegion(&region)) {
++      auto op = std::move(read_);
++      size_t size = std::min(limit_, region.iov_len);
++      op->Complete(OK, static_cast<const char*>(region.iov_base), size);
++      sequencer()->MarkConsumed(size);
++      return;
++    }
++    if (sequencer()->IsClosed()) {
++      std::exchange(read_, {})->Complete(OK);
++      QuicStream::OnFinRead();
++    }
++  }
++
++  void OnCanWrite() override {
++    QuicChromiumClientStream::OnCanWrite();
++    if (write_ && !HasBufferedData()) std::exchange(write_, {})->Complete(OK);
++  }
++
++  void OnClose() override {
++    read_.reset();
++    write_.reset();
++    QuicChromiumClientStream::OnClose();
++  }
++
++ private:
++  size_t limit_ = 0;
++  std::unique_ptr<HyOperation> read_;
++  std::unique_ptr<HyOperation> write_;
++  base::WeakPtrFactory<HyStream> weak_{this};
++};
++
++struct HyStreamHandle {
++  HyHandle session;
++  base::WeakPtr<HyStream> stream;
++};
++
++
++}  // namespace
++
++bool QuicChromiumClientSession::CheeseHysteriaMode() const {
++  return session_pool_ && session_pool_->HasCheeseHysteriaOption(
++      quic::MakeQuicTag('C', 'H', 'Y', '2'));
++}
++
++void QuicChromiumClientSession::CheeseHysteriaBind(
++    quiche::HttpHeaderBlock& headers) {
++  auto marker = headers.find("x-cheese-hysteria-session");
++  if (!CheeseHysteriaMode() || marker == headers.end()) return;
++  uint64_t key = 0;
++  const bool valid = base::StringToUint64(marker->second, &key);
++  headers.erase("x-cheese-hysteria-session");
++  if (!valid) return;
++  auto& registry = HySessions();
++  std::lock_guard lock(registry.mutex);
++  auto it = registry.pending.find(key);
++  if (it == registry.pending.end()) return;
++  auto state = it->second.lock();
++  registry.pending.erase(it);
++  if (!state) return;
++  headers[":authority"] = "hysteria";
++  {
++    std::lock_guard session_lock(state->mutex);
++    state->connection = weak_factory_.GetWeakPtr();
++    state->runner = base::SingleThreadTaskRunner::GetCurrentDefault();
++  }
++  state->max_datagram.store(connection()->GetGuaranteedLargestDatagramPayload());
++  registry.active[this] = state;
++}
++
++void QuicChromiumClientSession::CheeseHysteriaClosed() {
++  if (auto state = HyFind(this, true)) {
++    state->connection.reset();
++    state->closed(state->user);
++    state->opens.clear();
++  }
++}
++
++QuicChromiumClientStream*
++QuicChromiumClientSession::CheeseHysteriaOpenStream() {
++  if (!connection()->connected() || !ShouldCreateOutgoingBidirectionalStream())
++    return nullptr;
++  auto stream = std::make_unique<HyStream>(
++      GetNextOutgoingBidirectionalStreamId(), this, server_id(),
++      quic::BIDIRECTIONAL, net_log_, TRAFFIC_ANNOTATION_FOR_TESTS,
++      base::TimeDelta());
++  auto* raw = stream.get();
++  ActivateStream(std::move(stream));
++  ++num_total_streams_;
++  return raw;
++}
++
++void QuicChromiumClientSession::CheeseHysteriaOpenPending() {
++  auto state = HyFind(this);
++  if (!state) return;
++  while (!state->opens.empty()) {
++    auto& op = state->opens.front();
++    if (op->cancelled(op->user)) {
++      state->opens.pop_front();
++      continue;
++    }
++    if (!CanOpenNextOutgoingBidirectionalStream()) return;
++    auto* stream = static_cast<HyStream*>(CheeseHysteriaOpenStream());
++    if (stream) op->Complete(new HyStreamHandle{state, stream->GetWeak()});
++    state->opens.pop_front();
++  }
++}
++
++int QuicChromiumClientSession::CheeseHysteriaQueueDatagram(
++    quiche::QuicheMemSlice payload) {
++  // Backpressure the caller if the paced send queue reaches its bound.
++  if (datagram_queue()->queue_size() >= 256) return ERR_INSUFFICIENT_RESOURCES;
++  switch (datagram_queue()->SendOrQueueDatagram(std::move(payload))) {
++    case quic::DATAGRAM_STATUS_SUCCESS:
++    case quic::DATAGRAM_STATUS_BLOCKED:
++      return OK;
++    case quic::DATAGRAM_STATUS_TOO_LARGE:
++      return ERR_MSG_TOO_BIG;
++    default:
++      return ERR_CONNECTION_CLOSED;
++  }
++}
++
++// Cheese fork: the Hysteria UDP envelope is carried directly by QUIC.
++quic::HttpDatagramSupport QuicChromiumClientSession::LocalHttpDatagramSupport() {
++  if (CheeseHysteriaMode()) return quic::HttpDatagramSupport::kNone;
++  return QuicSpdyClientSessionBase::LocalHttpDatagramSupport();
++}
++
++void QuicChromiumClientSession::OnDatagramReceived(absl::string_view datagram) {
++  if (auto state = HyFind(this)) {
++    QuicSession::OnDatagramReceived(datagram);
++    state->datagram(state->user, datagram.data(), datagram.size());
++  } else {
++    QuicSpdyClientSessionBase::OnDatagramReceived(datagram);
++  }
++}
++
++extern "C" void* CheeseHysteria_Create(void* user, Datagram datagram,
++                                      Closed closed, Released released,
++                                      uint64_t* key) {
++  auto& registry = HySessions();
++  std::lock_guard lock(registry.mutex);
++  *key = registry.next++;
++  auto state = std::make_shared<HySession>(*key, user, datagram, closed, released);
++  registry.pending[*key] = state;
++  return new HyHandle(std::move(state));
++}
++
++extern "C" void CheeseHysteria_Destroy(void* handle) {
++  std::unique_ptr<HyHandle> owned(static_cast<HyHandle*>(handle));
++  auto& registry = HySessions();
++  std::lock_guard lock(registry.mutex);
++  registry.pending.erase((*owned)->key);
++}
++
++extern "C" size_t CheeseHysteria_MaxDatagram(void* handle) {
++  return (*static_cast<HyHandle*>(handle))->max_datagram.load();
++}
++
++extern "C" void CheeseHysteria_Open(void* handle, void* user, Opened done,
++                                   Cancelled cancelled) {
++  auto session = *static_cast<HyHandle*>(handle);
++  HyPost(session, base::BindOnce(
++      [](HyHandle session, std::unique_ptr<HyOpenOperation> op) {
++        if (!session->connection) return;
++        std::erase_if(session->opens, [](const auto& pending) {
++          return pending->cancelled(pending->user);
++        });
++        session->opens.push_back(std::move(op));
++        session->connection->CheeseHysteriaOpenPending();
++      }, session, std::make_unique<HyOpenOperation>(user, done, cancelled)));
++}
++
++extern "C" void CheeseHysteria_Read(void* handle, size_t limit, void* user, Done done) {
++  auto stream = *static_cast<HyStreamHandle*>(handle);
++  HyPost(stream.session, base::BindOnce(
++      [](HyStreamHandle stream, size_t limit, std::unique_ptr<HyOperation> op) {
++        if (stream.stream) stream.stream->Read(limit, std::move(op));
++      }, stream, limit, std::make_unique<HyOperation>(user, done)));
++}
++
++extern "C" void CheeseHysteria_Write(void* handle, const char* bytes, size_t size,
++                                    bool fin, void* user, Done done) {
++  auto stream = *static_cast<HyStreamHandle*>(handle);
++  HyPost(stream.session, base::BindOnce(
++      [](HyStreamHandle stream, std::string data, bool fin,
++         std::unique_ptr<HyOperation> op) {
++        if (stream.stream) stream.stream->Write(data, fin, std::move(op));
++      }, stream, std::string(bytes, size), fin, std::make_unique<HyOperation>(user, done)));
++}
++
++extern "C" void CheeseHysteria_CloseStream(void* handle) {
++  std::unique_ptr<HyStreamHandle> owned(static_cast<HyStreamHandle*>(handle));
++  HyPost(owned->session, base::BindOnce([](HyStreamHandle stream) {
++    if (stream.stream) stream.stream->Reset(quic::QUIC_STREAM_CANCELLED);
++  }, *owned));
++}
++
++extern "C" void CheeseHysteria_SendDatagram(void* handle, const char* bytes,
++                                           size_t size, void* user, Done done) {
++  auto session = *static_cast<HyHandle*>(handle);
++  HyPost(session, base::BindOnce(
++      [](HyHandle session, std::string data, std::unique_ptr<HyOperation> op) {
++        if (!session->connection || !session->connection->connection()->connected())
++          return;
++        auto buffer = std::make_unique<char[]>(data.size());
++        std::memcpy(buffer.get(), data.data(), data.size());
++        op->Complete(session->connection->CheeseHysteriaQueueDatagram(
++            quiche::QuicheMemSlice(std::move(buffer), data.size())));
++      }, session, std::string(bytes, size), std::make_unique<HyOperation>(user, done)));
++}
++}  // namespace net
+--- a/src/components/cronet/native/engine.cc
++++ b/src/components/cronet/native/engine.cc
+@@ -625,13 +625,14 @@
+ class CustomRootSystemTrustStore : public net::SystemTrustStore {
+  public:
+   explicit CustomRootSystemTrustStore(
+-      std::unique_ptr<bssl::TrustStoreInMemory> trust_store)
+-      : trust_store_(std::move(trust_store)) {}
++      std::unique_ptr<bssl::TrustStoreInMemory> trust_store,
++      bool local_roots)
++      : trust_store_(std::move(trust_store)), local_roots_(local_roots) {}
+
+   bssl::TrustStore* GetTrustStore() override { return trust_store_.get(); }
+
+   bool IsKnownRoot(const bssl::ParsedCertificate* cert) const override {
+-    return trust_store_->Contains(cert);
++    return !local_roots_ && trust_store_->Contains(cert);
+   }
+
+   bool IsKnownMtcAnchor(const bssl::MTCAnchor* anchor) const override {
+@@ -643,7 +644,7 @@
+
+   bool IsLocallyTrustedRoot(
+       const bssl::ParsedCertificate* trust_anchor) override {
+-    return false;
++    return local_roots_ && trust_store_->Contains(trust_anchor);
+   }
+
+   int64_t chrome_root_store_version() const override { return 0; }
+@@ -692,6 +693,7 @@
+
+  private:
+   std::unique_ptr<bssl::TrustStoreInMemory> trust_store_;
++  const bool local_roots_;
+ #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+   bssl::TrustStoreCollection empty_eutl_trust_store_;
+ #endif
+@@ -718,10 +720,10 @@
+   scoped_refptr<net::CertVerifyProc> verify_proc_;
+ };
+
+-}  // namespace
+-
+-CRONET_EXPORT void* Cronet_CreateCertVerifierWithRootCerts(
+-    const char* pem_root_certs) {
++// Cheese fork: allow Hysteria to recognize its explicitly configured roots
++// as local roots while preserving Chromium chain and hostname verification.
++void* CreateCertVerifierWithRootCerts(
++    const char* pem_root_certs, bool local_roots) {
+   cronet::EnsureInitialized();
+
+   if (!pem_root_certs || strlen(pem_root_certs) == 0) {
+@@ -763,7 +765,8 @@
+
+   // Create the SystemTrustStore with only custom roots
+   auto system_trust_store =
+-      std::make_unique<CustomRootSystemTrustStore>(std::move(trust_store));
++      std::make_unique<CustomRootSystemTrustStore>(std::move(trust_store),
++                                                   local_roots);
+
+   auto crl_set = net::CRLSet::BuiltinCRLSet();
+
+@@ -788,3 +791,15 @@
+
+   return verifier;
+ }
++
++}  // namespace
++
++CRONET_EXPORT void* Cronet_CreateCertVerifierWithRootCerts(
++    const char* pem_root_certs) {
++  return CreateCertVerifierWithRootCerts(pem_root_certs, false);
++}
++
++extern "C" CRONET_EXPORT void* CheeseHysteria_CreateCertVerifier(
++    const char* pem_root_certs) {
++  return CreateCertVerifierWithRootCerts(pem_root_certs, true);
++}
