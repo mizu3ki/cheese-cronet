@@ -10,6 +10,7 @@ links = "cheese_cronet"
 build = "build/main.rs"
 
 [features]
+chromium-net = []
 default = ["download-binaries"]
 # Download and verify the static archive for the Cargo target, or use a local bundle.
 download-binaries = ["dep:flate2", "dep:sha2", "dep:tar", "dep:ureq"]

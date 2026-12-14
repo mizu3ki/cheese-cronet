@@ -6,6 +6,8 @@ use cheese_cronet_sys as sys;
 fn starts_and_shuts_down_the_linked_engine() {
     // The engine and parameters are created by Cronet and live through shutdown.
     unsafe {
+        #[cfg(feature = "chromium-net")]
+        assert_eq!(sys::quic::cheese_quic_abi(), 1);
         let engine = sys::Cronet_Engine_Create();
         assert!(!engine.is_null());
         let params = sys::Cronet_EngineParams_Create();

@@ -6,6 +6,7 @@
 //!
 //! # Cargo features
 //!
+//! - `chromium-net` enables raw QUIC sessions and requires native ABI 1.
 //! - `download-binaries` (default) links the static library from the pinned
 //!   GitHub release for Cargo's target. Set `CHEESE_CRONET_LIB_DIR` to use a
 //!   matching unpacked bundle without downloading it.
@@ -26,6 +27,9 @@
 //! [Cronet C header]: https://github.com/SagerNet/naiveproxy/blob/467414d80e1158e1a98dbd8b5b315ea860ec30f8/src/components/cronet/native/include/cronet_c.h
 //! [bidirectional stream header]: https://github.com/SagerNet/naiveproxy/blob/467414d80e1158e1a98dbd8b5b315ea860ec30f8/src/components/grpc_support/include/bidirectional_stream_c.h
 //! [build guide]: https://github.com/mizu3ki/cheese-cronet#link-the-released-library
+
+#[cfg(feature = "chromium-net")]
+pub mod quic;
 
 use std::ffi::{c_char, c_int, c_void};
 

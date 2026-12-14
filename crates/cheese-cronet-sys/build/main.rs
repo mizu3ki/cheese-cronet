@@ -32,6 +32,13 @@ struct Target {
 }
 
 impl Target {
+    fn quic_archive(&self) -> &'static str {
+        if self.os == "win" {
+            "cheese_quic.lib"
+        } else {
+            "libcheese_quic.a"
+        }
+    }
     fn archive_name(&self) -> &'static str {
         if self.os == "win" {
             "cronet_static.lib"
@@ -46,6 +53,8 @@ struct LinkInfo {
     target: String,
     source_revision: String,
     chromium_version: String,
+    #[serde(default)]
+    quic_abi: u32,
     libraries: Vec<String>,
     frameworks: Vec<String>,
 }
@@ -62,6 +71,15 @@ impl LinkInfo {
                 dir.display()
             )
             .into());
+        }
+        if cfg!(feature = "chromium-net")
+            && (info.quic_abi != 1 || !dir.join(target.quic_archive()).is_file())
+        {
+            return Err(format!(
+                "Cronet bundle {} requires Chromium net ABI 1 and {}. Set CHEESE_CRONET_LIB_DIR to a matching bundle.",
+                dir.display(),
+                target.quic_archive()
+            ).into());
         }
         if !dir.join(target.archive_name()).is_file() {
             return Err(format!(
@@ -84,6 +102,9 @@ impl LinkInfo {
             }
         }
         println!("cargo:rustc-link-search=native={}", archive_dir.display());
+        if cfg!(feature = "chromium-net") {
+            println!("cargo:rustc-link-lib=static=cheese_quic");
+        }
         println!("cargo:rustc-link-lib=static=cronet_static");
         for name in &self.libraries {
             println!("cargo:rustc-link-lib={name}");
@@ -140,6 +161,17 @@ fn build() -> Result<()> {
             .any(|flag| flag == "crt-static")
     {
         return Err("Windows Cronet uses the static MSVC CRT. Build the application with -C target-feature=+crt-static.".into());
+    }
+    println!("cargo:rerun-if-changed={}", dir.join(LINK_INFO).display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        dir.join(target.archive_name()).display()
+    );
+    if cfg!(feature = "chromium-net") {
+        println!(
+            "cargo:rerun-if-changed={}",
+            dir.join(target.quic_archive()).display()
+        );
     }
     LinkInfo::read(&dir, &triple, target)?.emit(&dir)?;
     if target.os == "win" {

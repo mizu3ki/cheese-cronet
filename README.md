@@ -73,6 +73,32 @@ cheese-naive = { path = "../cheese-cronet/crates/cheese-naive", default-features
 Cargo features are additive. A dependency that enables `download-binaries`
 for the same `cheese-cronet-sys` package selects the released library.
 
+## Chromium net sessions
+
+Enable the `chromium-net` feature of `cheese-cronet` for `quic::Session`.
+Ordinary Cronet and Naive clients can still use the legacy native release.
+The new interface needs ABI 1. The pinned `v154.0.8037.49-3` archive predates it.
+A source checkout with the pinned submodule can export a development bundle.
+
+```sh
+export CHEESE_CRONET_LIB_DIR="$PWD/target/net-bundle"
+CHEESE_CRONET_EXPORT_DIR="$CHEESE_CRONET_LIB_DIR" cargo check --locked -p cheese-cronet-sys --no-default-features
+cargo test --locked --workspace --features cheese-cronet/chromium-net
+```
+
+Keep `link-info.json` with both static libraries, `cronet_static` and
+`cheese_quic`. The build checks the target, Chromium revision and version,
+and `quic_abi`. The adapter reuses the compiler flags of the same GN build.
+A consumer of this bundle needs no Chromium headers or local C++ compilation.
+The ABI 1 cache uses an extra `quic-abi-1` directory under the native tag
+to keep legacy caches intact.
+
+A session takes ownership of a bound UDP socket. Its mandatory certificate
+callback receives the leaf followed by the intermediate certificates. The
+caller validates the expected name and trust policy. After one HTTP/3 POST,
+check the status before opening raw streams or using QUIC datagrams.
+Dropping an unfinished stream cancels it. Abort the session on carrier loss.
+
 ## Test and publish
 
 `cargo test --locked --workspace` uses the released library by default and

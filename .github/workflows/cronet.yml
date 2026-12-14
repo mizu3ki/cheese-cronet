@@ -88,7 +88,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bundle/
-          key: cronet-bundle-v3-${{ matrix.target }}-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.native.outputs.image_version }}-${{ steps.native.outputs.revision }}-${{ matrix.native_config }}-${{ steps.native.outputs.dependencies }}-${{ hashFiles('.github/scripts/cronet-native.sh', '.github/scripts/cronet-build-deps.py', format('.github/scripts/cronet-prepare-{0}.sh', runner.os), '.cargo/config.toml', 'crates/cheese-cronet-sys/Cargo.toml', 'crates/cheese-cronet-sys/build/**') }}
+          key: cronet-bundle-v3-${{ matrix.target }}-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.native.outputs.image_version }}-${{ steps.native.outputs.revision }}-${{ matrix.native_config }}-${{ steps.native.outputs.dependencies }}-${{ hashFiles('.github/scripts/cronet-native.sh', '.github/scripts/cronet-build-deps.py', format('.github/scripts/cronet-prepare-{0}.sh', runner.os), '.cargo/config.toml', 'crates/cheese-cronet-sys/Cargo.toml', 'crates/cheese-cronet-sys/build/**', 'crates/cheese-cronet-sys/native/**') }}
 
       - name: Prepare native build tools
         if: steps.cronet-cache.outputs.cache-hit != 'true'
@@ -193,15 +193,15 @@ jobs:
           rustup target add --toolchain stable "$TARGET_TRIPLE"
           host=$(rustc +stable -vV | sed -n 's/^host: //p')
           if [[ "$host" == "$TARGET_TRIPLE" ]]; then
-            cargo +stable test --locked --workspace --target "$TARGET_TRIPLE"
+            cargo +stable test --locked --workspace --features cheese-cronet/chromium-net --target "$TARGET_TRIPLE"
           else
-            cargo +stable test --locked -p cheese-cronet-sys --test link --target "$TARGET_TRIPLE" --no-run
+            cargo +stable test --locked -p cheese-cronet-sys --features chromium-net --test link --target "$TARGET_TRIPLE" --no-run
           fi
 
       - name: Check ELF archives for CREL
         if: runner.os == 'Linux'
         run: |
-          readelf -W -S bundle/libcronet_static.a | awk '
+          readelf -W -S bundle/libcronet_static.a bundle/libcheese_quic.a | awk '
             /[[:space:]]\.crel(\.|[[:space:]]|$)/ && !found {
               print "Unexpected CREL section: " $0
               found = 1
@@ -285,7 +285,7 @@ jobs:
         run: |
           mkdir -p "$CHEESE_CRONET_LIB_DIR"
           tar -xzf "cheese-cronet-$TARGET_TRIPLE.tar.gz" -C "$CHEESE_CRONET_LIB_DIR"
-          cargo +stable test --locked --workspace --target "$TARGET_TRIPLE"
+          cargo +stable test --locked --workspace --features cheese-cronet/chromium-net --target "$TARGET_TRIPLE"
 
   release:
     if: github.ref_type == 'tag'

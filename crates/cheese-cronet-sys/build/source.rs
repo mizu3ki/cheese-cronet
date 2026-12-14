@@ -39,6 +39,7 @@ pub(super) fn bundle(
     checkout: &Path,
     out: &Path,
 ) -> Result<PathBuf> {
+    println!("cargo:rerun-if-changed=native");
     let src = checkout.join("src");
     if !src.join("get-clang.sh").is_file() {
         return Err(format!(
@@ -101,13 +102,13 @@ pub(super) fn bundle(
         )
     };
     // Downstream ELF linkers must be able to read the exported objects.
-    with_source_patch(checkout, "build/no-crel.patch", || {
-        if let Some(patch) = patch {
-            with_source_patch(checkout, patch, build)
-        } else {
-            build()
-        }
-    })?;
+    if matches!(target.os.as_str(), "linux" | "openwrt" | "android") {
+        with_source_patch(checkout, "build/no-crel.patch", build)?;
+    } else if let Some(patch) = patch {
+        with_source_patch(checkout, patch, build)?;
+    } else {
+        build()?;
+    }
     let native_dir = work.join("obj/components/cronet");
     let dir = cargo_work.join("obj/components/cronet");
     let link = parse_link_info(triple, &native_dir)?;
@@ -122,14 +123,15 @@ pub(super) fn bundle(
     }
     if native_dir != dir {
         fs::create_dir_all(&dir)?;
-        let name = target.archive_name();
-        fs::copy(native_dir.join(name), dir.join(name))?;
+        for name in [target.archive_name(), target.quic_archive()] {
+            fs::copy(native_dir.join(name), dir.join(name))?;
+        }
     }
     fs::write(dir.join(LINK_INFO), serde_json::to_vec_pretty(&link)?)?;
     if let Some(export) = export {
         let export = PathBuf::from(export);
         fs::create_dir_all(&export)?;
-        for name in [target.archive_name(), LINK_INFO] {
+        for name in [target.archive_name(), target.quic_archive(), LINK_INFO] {
             fs::copy(dir.join(name), export.join(name))?;
         }
     }
@@ -312,7 +314,14 @@ fn compile(
     if link_upstream_sample {
         ninja.arg("cronet_sample");
     }
-    run(&mut ninja)
+    run(&mut ninja)?;
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    run(Command::new(python)
+        .arg("native/build.py")
+        .arg(src)
+        .arg(out)
+        .arg(out.join("obj/components/cronet"))
+        .arg(&target.os))
 }
 
 fn gn_args(target: &Target) -> String {
@@ -385,6 +394,7 @@ fn link_apple_sample(
         .arg("-I")
         .arg(native.join("generated"))
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(sample))
+        .arg(archive.with_file_name(target.quic_archive()))
         .arg(archive)
         .arg("-o")
         .arg(out.join("cheese_cronet_sample"));
@@ -403,6 +413,7 @@ fn parse_link_info(triple: &str, dir: &Path) -> Result<LinkInfo> {
         target: triple.to_owned(),
         source_revision: REVISION.to_owned(),
         chromium_version: CHROMIUM.to_owned(),
+        quic_abi: 1,
         libraries: Vec::new(),
         frameworks: Vec::new(),
     };

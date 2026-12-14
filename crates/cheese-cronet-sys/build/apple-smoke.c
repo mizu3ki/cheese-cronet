@@ -1,7 +1,9 @@
 #include <stdbool.h>
 #include "cronet_c.h"
+#include "../native/quic.h"
 
 int main(void) {
+    if (cheese_quic_abi() != 1) return 1;
     Cronet_EnginePtr engine = Cronet_Engine_Create();
     Cronet_EngineParamsPtr params = Cronet_EngineParams_Create();
     Cronet_RESULT result = Cronet_Engine_StartWithParams(engine, params);

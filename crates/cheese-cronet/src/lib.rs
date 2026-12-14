@@ -14,6 +14,7 @@
 //!
 //! # Cargo features
 //!
+//! - `chromium-net` enables raw QUIC sessions and requires native ABI 1.
 //! - `download-binaries` (default) enables the prebuilt Cronet library through
 //!   `cheese-cronet-sys`. Disable default features to build Cronet from the
 //!   pinned NaiveProxy submodule in a repository checkout.
@@ -68,3 +69,6 @@ mod stream;
 
 pub use engine::{Engine, QuicOptions, UdpCarrier};
 pub use stream::{Reply, Stream};
+
+#[cfg(feature = "chromium-net")]
+pub mod quic;

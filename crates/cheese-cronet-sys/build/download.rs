@@ -22,19 +22,24 @@ pub(super) fn bundle(triple: &str, target: &Target, out: &Path) -> Result<PathBu
     println!("cargo:rerun-if-changed=release-tag.txt");
     if let Some(dir) = env::var_os("CHEESE_CRONET_LIB_DIR") {
         let dir = PathBuf::from(dir).canonicalize()?;
-        println!("cargo:rerun-if-changed={}", dir.join(LINK_INFO).display());
-        println!(
-            "cargo:rerun-if-changed={}",
-            dir.join(target.archive_name()).display()
-        );
         return Ok(dir);
     }
-    let root = cache_root(out)?.join(release());
+    // An ABI 1 development bundle must never overwrite a legacy Cronet cache.
+    let mut root = cache_root(out)?.join(release());
+    if cfg!(feature = "chromium-net") {
+        root.push("quic-abi-1");
+    }
+    let dir = root.join(triple);
+    if LinkInfo::read(&dir, triple, target).is_ok() {
+        return Ok(dir);
+    }
     fs::create_dir_all(&root)?;
     let lock = File::create(root.join(format!(".{triple}.lock")))?;
     lock.lock()?;
-    let dir = root.join(triple);
     if LinkInfo::read(&dir, triple, target).is_err() {
+        if cfg!(feature = "chromium-net") && release() == "v154.0.8037.49-3" {
+            return Err("Cronet -3 predates Chromium net ABI 1. Build from source or set CHEESE_CRONET_LIB_DIR to a matching ABI 1 bundle.".into());
+        }
         fetch(&dir, triple, target)?;
     }
     Ok(dir)
@@ -98,7 +103,7 @@ fn fetch(dir: &Path, triple: &str, target: &Target) -> Result<()> {
         if !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected) {
             return Err(format!("SHA-256 mismatch for {asset}").into());
         }
-        unpack(&archive, &staging, target.archive_name())?;
+        unpack(&archive, &staging, target)?;
         fs::remove_file(&archive)?;
         LinkInfo::read(&staging, triple, target)?;
         if dir.exists() {
@@ -113,7 +118,7 @@ fn fetch(dir: &Path, triple: &str, target: &Target) -> Result<()> {
     result
 }
 
-fn unpack(archive: &Path, dir: &Path, library: &str) -> Result<()> {
+fn unpack(archive: &Path, dir: &Path, target: &Target) -> Result<()> {
     let mut tar = tar::Archive::new(GzDecoder::new(File::open(archive)?));
     for entry in tar.entries()? {
         let mut entry = entry?;
@@ -121,7 +126,10 @@ fn unpack(archive: &Path, dir: &Path, library: &str) -> Result<()> {
         let Some(name) = path.file_name() else {
             continue;
         };
-        if matches!(name.to_str(), Some(LINK_INFO)) || name == library {
+        if matches!(name.to_str(), Some(LINK_INFO))
+            || name == target.archive_name()
+            || name == target.quic_archive()
+        {
             if !entry.header().entry_type().is_file() {
                 return Err(format!("unexpected type in Cronet archive for {name:?}").into());
             }
