@@ -37,9 +37,6 @@ pub(super) fn bundle(triple: &str, target: &Target, out: &Path) -> Result<PathBu
     let lock = File::create(root.join(format!(".{triple}.lock")))?;
     lock.lock()?;
     if LinkInfo::read(&dir, triple, target).is_err() {
-        if cfg!(feature = "chromium-net") && release() == "v154.0.8037.49-3" {
-            return Err("Cronet -3 predates Chromium net ABI 1. Build from source or set CHEESE_CRONET_LIB_DIR to a matching ABI 1 bundle.".into());
-        }
         fetch(&dir, triple, target)?;
     }
     Ok(dir)

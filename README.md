@@ -77,7 +77,7 @@ for the same `cheese-cronet-sys` package selects the released library.
 
 Enable the `chromium-net` feature of `cheese-cronet` for `quic::Session`.
 Ordinary Cronet and Naive clients can still use the legacy native release.
-The new interface needs ABI 1. The pinned `v154.0.8037.49-3` archive predates it.
+The pinned `v154.0.8037.49-6` bundle includes the required ABI 1 adapter.
 A source checkout with the pinned submodule can export a development bundle.
 
 ```sh
